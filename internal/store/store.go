@@ -5,10 +5,11 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -30,6 +31,7 @@ type Store struct {
 	accountUser    string
 	snapshotMu     sync.Mutex
 	snapshotDir    string
+	snapshotLock   *os.File          // flock held while snapshotDir is in use
 	snapshotSource map[string]string // rel path -> file to read; "" means the live file
 }
 
@@ -198,9 +200,12 @@ func (s *Store) Open(rel string) (*sqlcipher.Conn, error) {
 	}
 	var salt [16]byte
 	copy(salt[:], page1[:16])
-	src, err := s.readSource(rel, e.path, e.key, &salt)
+	src, live, err := s.readSource(rel, e.path)
 	if err != nil {
 		return nil, err
+	}
+	if live {
+		src = liveURI(src)
 	}
 	return s.openEncrypted(src, e.key, &salt, rel)
 }
@@ -238,51 +243,31 @@ func (s *Store) openEncrypted(path string, key *[32]byte, salt *[16]byte, rel st
 	return conn, nil
 }
 
-// readSource returns the file this command reads rel from: one copy-on-write
-// clone per database per command, so connections share a snapshot, or the
-// live file where cloning is unsupported.
-//
-// A long read transaction on the live file keeps the client's WAL
-// checkpoints from completing, and the client was observed to drop incoming
-// messages while back-to-back tg runs held one almost continuously. A clone
-// moves that read off the live file after a lock held only for the clone.
-func (s *Store) readSource(rel, live string, key *[32]byte, salt *[16]byte) (string, error) {
+// readSource returns the file this command reads rel from: one validated
+// copy-on-write snapshot per database per command (see snapshot.go), so
+// connections share a snapshot and never attach to the live -shm, or the live
+// file where cloning is unsupported. live reports the latter.
+func (s *Store) readSource(rel, livePath string) (src string, live bool, err error) {
 	s.snapshotMu.Lock()
 	defer s.snapshotMu.Unlock()
 	if src, ok := s.snapshotSource[rel]; ok {
-		if src == "" {
-			return live, nil
-		}
-		return src, nil
+		return cmp.Or(src, livePath), src == "", nil
 	}
 	if !canClone {
 		s.snapshotSource[rel] = ""
-		return live, nil
+		return livePath, true, nil
 	}
-	// The pinned read keeps checkpoints from backfilling past this snapshot
-	// or restarting the WAL, so the main file and WAL, cloned at two
-	// instants, still replay to one committed state.
-	pin, err := s.openEncrypted(live, key, salt, rel)
-	if err != nil {
-		return "", err
-	}
-	defer pin.Close()
 	if s.snapshotDir == "" {
-		dir, err := os.MkdirTemp("", "tg-snapshot-")
-		if err != nil {
-			return "", fmt.Errorf("Cannot create a snapshot directory: %w", err)
+		if s.snapshotDir, s.snapshotLock, err = createSnapshotDir(); err != nil {
+			return "", false, err
 		}
-		s.snapshotDir = dir
 	}
-	clone, err := cloneDatabase(live, s.snapshotDir, rel)
+	clone, err := cloneDatabase(livePath, filepath.Join(s.snapshotDir, rel), rel)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	s.snapshotSource[rel] = clone
-	if clone == "" {
-		return live, nil
-	}
-	return clone, nil
+	return cmp.Or(clone, livePath), clone == "", nil
 }
 
 // Close removes this command's snapshot clones.
@@ -293,30 +278,18 @@ func (s *Store) Close() error {
 		return nil
 	}
 	err := os.RemoveAll(s.snapshotDir)
-	s.snapshotDir = ""
+	// Closing drops the flock; the directory is already gone.
+	s.snapshotLock.Close()
+	s.snapshotDir, s.snapshotLock = "", nil
 	return err
 }
 
-// cloneDatabase clones the main file and its WAL into dir. It returns "" when
-// the filesystem cannot clone; a full copy is not a substitute, as it would
-// hold the live read for the copy's duration and write the whole database on
-// every command.
-func cloneDatabase(live, dir, rel string) (string, error) {
-	target := filepath.Join(dir, rel)
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-		return "", fmt.Errorf("Cannot create a snapshot directory for %s: %w", rel, err)
-	}
-	switch err := cloneFile(live, target); {
-	case errors.Is(err, errCloneUnsupported):
-		return "", nil
-	case err != nil:
-		return "", fmt.Errorf("Cannot clone %s: %w", rel, err)
-	}
-	// No WAL: the database is not in WAL mode, so the main file is complete.
-	if err := cloneFile(live+"-wal", target+"-wal"); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("Cannot clone the WAL of %s: %w", rel, err)
-	}
-	return target, nil
+// liveURI opens path with readonly_shm=1, so SQLite never truncates,
+// rebuilds or writes the client's -shm; without a usable one it reads the WAL
+// into private memory instead.
+func liveURI(path string) string {
+	u := url.URL{Scheme: "file", Path: path, RawQuery: "readonly_shm=1"}
+	return u.String()
 }
 
 var errCloneUnsupported = errors.New("copy-on-write clone unsupported")

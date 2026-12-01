@@ -34,8 +34,8 @@ snapshots.
 - A generic database repository, VFS, connection pool, or storage abstraction.
 - A cross-database atomic snapshot. SQLite can provide a snapshot per database,
   but not one transaction spanning independent files.
-- Filesystem-level immutability of the source directory. SQLite may coordinate
-  readers through the source database's native `-shm` file.
+- Filesystem-level immutability of the source directory. tg never writes there,
+  but reads the WAL header and file metadata while the client writes.
 - Automatic deletion of an existing `~/.tg/decrypted` directory.
 
 ## Alternatives considered
@@ -135,9 +135,8 @@ operation; they never contain key material.
    `temp_store = MEMORY` before reading database pages.
 7. Execute `BEGIN` and read `sqlite_schema`. This both validates the key/cipher
    format and pins that database's SQLite snapshot for the active transaction.
-   On macOS the first open of a database per command runs steps 3–7 on the
-   live file, clones it while pinned, and then runs them on the clone (see the
-   WAL contract below).
+   On macOS steps 3–7 run only on a validated clone; the live file is never
+   opened in SQLite (see the WAL contract below).
 8. Return the connection with that read transaction active. Reader packages
    may prepare and run queries but must not execute transaction-control SQL.
    Closing the connection ends the transaction.
@@ -181,35 +180,70 @@ committed WAL frames. Separate contact, session, FTS, media, and message-shard
 connections may observe slightly different instants; the current independent
 database layout cannot provide a global atomic snapshot.
 
-A read transaction on the live file keeps the desktop client's WAL checkpoints
-from completing. Back-to-back bulk queries held one on `message_0.db` almost
-continuously for minutes, and the client dropped every message that arrived in
-that window. So on macOS the first `open` of a database in a command pins a
-live snapshot, clones the main file and then its `-wal` with APFS `clonefile`
-into a per-command temporary directory, and releases the live read; that and
-every later connection to the database in the command read the clone. The pin
-keeps checkpoints from backfilling past the snapshot or restarting the WAL, so
-the two files, cloned at two instants, replay to one committed state. A clone
-is copy-on-write and stays encrypted; the directory is removed when the
-command's `Store` closes. Where `clonefile` is unsupported (Linux, a
-non-APFS volume, or a source on another volume than the temporary directory)
-reads stay on the live file: a full copy would hold the live read for the
-copy's duration and write the whole database on every command.
+tg must never attach to the client's live `-shm` wal-index. Any SQLite
+connection to the live file does, even a read-only one: when no process holds
+the `-shm` DMS lock byte, SQLite treats the connection as the first one,
+truncates the live `-shm` and rebuilds it (`unixLockSharedMemory` in the
+bundled `sqlite3.c`) under the client's still-open mapping. The client was
+observed without that lock on its busiest databases (`message_0.db`,
+`biz_message_0.db`, `session.db`), and those were the only `-shm` files whose
+mtime moved, each time tg ran. While a message arrived during a burst of tg
+commands, its session preview was committed but its message row was lost.
+An earlier design pinned a read transaction on the live file around the clone;
+that pin was the connection that truncated the `-shm`. Earlier still, long
+reads on the live file blocked checkpoints, and the client also dropped
+messages then.
 
-The direct reader issues no SQL writes to the main database or WAL. SQLite may
-read, lock, create, or update the native `-shm` WAL-index as required for correct
-coordination. Therefore the promise is:
+So on macOS each command's first `open` of a database takes a snapshot from
+file bytes alone (`internal/store/snapshot.go`):
+
+1. `lstat` the main file; a non-empty `-journal` means a rollback write is in
+   progress, so retry.
+2. Read the live WAL header (32 bytes), or note that the WAL is missing or
+   empty; a 1–31 byte WAL is a header write in progress, so retry.
+3. `clonefile` the main file, then the `-wal`, into a per-command temporary
+   directory.
+4. Require the cloned WAL header to equal step 2's byte for byte and to be
+   valid (magic, version, page size, checksum): SQLite silently ignores a WAL
+   with an invalid header and would read the main file alone.
+5. With an empty or missing WAL, which carries no generation, require the main
+   file's size and mtime to be unchanged instead.
+6. On a mismatch, delete the clone and retry, at most three times, then fail
+   naming the database. Never fall back to reading the live file.
+
+This is sound because a checkpoint copies only committed frames of the current
+WAL generation into the main file, and frames are overwritten only after a
+restart, which first writes a new WAL header with a new salt. With the header
+unchanged, every page a checkpoint wrote into the main clone, torn or not, is
+still in the WAL clone and overrides it. Each attempt takes a few
+milliseconds, and the clone's own fresh `-shm` makes SQLite recover the index
+from the cloned WAL alone. `TestCloneUnderConcurrentWriter` takes snapshots
+while a writer commits and checkpoints continuously; with validation disabled
+it reads a corrupt clone within milliseconds.
+
+A clone is copy-on-write and stays encrypted. The command holds an `flock` on
+`.lock` in its snapshot directory and removes the directory when its `Store`
+closes; a command creating a snapshot directory removes others older than ten
+minutes whose lock is free, which a killed command leaves behind. Clones are
+not cached across commands: a lingering clone keeps old blocks and fragments
+the live file, and checking that it is current costs about as much as cloning.
+
+Where `clonefile` is unsupported (Linux, a non-APFS volume, or a source on
+another volume than the temporary directory) reads stay on the live file,
+opened with `readonly_shm=1` so SQLite never truncates or writes the live
+`-shm`; without a usable one it reads the WAL into private memory. A full copy
+is no substitute: it is slow enough for the client to restart its WAL mid-copy
+and writes the whole database on every command. Long reads there still block
+checkpoints.
+
+The promise is:
 
 - no tg-owned plaintext database or persistent page cache; the only copies are
   the encrypted per-command clones above;
-- no writes to source main database or WAL content;
-- normal SQLite SHM coordination is allowed;
-- if a live WAL snapshot cannot be established, fail instead of reading only
-  the base database.
-
-Strict zero-byte changes in the source directory would require a custom VFS:
-the pin that precedes each clone still coordinates through the live `-shm`. It
-is not part of this design.
+- no writes to, and on macOS no SQLite connection to, any file under the
+  source directory;
+- if a consistent snapshot cannot be established, fail instead of reading the
+  live file or only the base database.
 
 ## Ownership of behavior
 
