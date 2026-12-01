@@ -100,56 +100,60 @@ func (o Output) Validate() error {
 // decides where its "no rows" note goes. Table output with the body column
 // ends with a hint on opening [img:<id>] images.
 func (o Output) Write(w io.Writer, rows []Row) error {
-	if o.Format == JSONLines {
-		return WriteJSON(w, rows, o.Fields, o.Loc)
+	rw := o.NewRowWriter(w)
+	for _, r := range rows {
+		if err := rw.Write(r); err != nil {
+			return err
+		}
 	}
-	return WriteTable(w, rows, o.Fields, o.MaxCellChars, o.Loc)
+	return rw.Close()
 }
 
 // WriteTable writes a header row and one tab-separated line per row, with
 // cells escaped by escapeCell. Nothing is written for no rows.
 func WriteTable(w io.Writer, rows []Row, fields []Field, maxCellChars int, loc *time.Location) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	b := bufio.NewWriter(w)
-	headers := make([]string, len(fields))
-	for i, f := range fields {
-		headers[i] = f.Header()
-	}
-	b.WriteString(strings.Join(headers, "\t") + "\n")
-	cells := make([]string, len(fields))
-	images := false
-	for _, r := range rows {
-		for i, f := range fields {
-			cells[i] = escapeCell(fieldText(r, f, loc), maxCellChars)
-		}
-		b.WriteString(strings.Join(cells, "\t") + "\n")
-		images = images || strings.Contains(r.Body, "[img:")
-	}
-	if images && slices.Contains(fields, FieldBody) {
-		b.WriteString("View images: tg media <chat> <id>... (ids from [img:<id>])\n")
-	}
-	if err := b.Flush(); err != nil {
-		return fmt.Errorf("Write output: %w", err)
-	}
-	return nil
+	return Output{Fields: fields, Format: Table, MaxCellChars: maxCellChars, Loc: loc}.Write(w, rows)
 }
 
 // WriteJSON writes one JSON object per row with keys in field order (a
 // repeated field appears once, at its first position). type and timestamp
 // are numbers; type is the full 64-bit local_type.
 func WriteJSON(w io.Writer, rows []Row, fields []Field, loc *time.Location) error {
-	var keys []Field
-	for _, f := range fields {
-		if !slices.Contains(keys, f) {
-			keys = append(keys, f)
+	return Output{Fields: fields, Format: JSONLines, Loc: loc}.Write(w, rows)
+}
+
+// RowWriter prints rows one at a time, as Output.Write lays them out, so a
+// streamed result never has to be held whole. Close flushes it.
+type RowWriter struct {
+	o      Output
+	b      *bufio.Writer
+	keys   []Field // JSON keys: fields without repeats
+	cells  []string
+	n      int
+	images bool
+}
+
+// NewRowWriter starts writing rows to w.
+func (o Output) NewRowWriter(w io.Writer) *RowWriter {
+	rw := &RowWriter{o: o, b: bufio.NewWriter(w), cells: make([]string, len(o.Fields))}
+	for _, f := range o.Fields {
+		if !slices.Contains(rw.keys, f) {
+			rw.keys = append(rw.keys, f)
 		}
 	}
-	b := bufio.NewWriter(w)
-	for _, r := range rows {
+	return rw
+}
+
+// Count is the number of rows written.
+func (rw *RowWriter) Count() int { return rw.n }
+
+// Write prints one row; the table header precedes the first. A failed
+// write to the underlying writer is returned here or by a later call.
+func (rw *RowWriter) Write(r Row) error {
+	b := rw.b
+	if rw.o.Format == JSONLines {
 		b.WriteByte('{')
-		for i, f := range keys {
+		for i, f := range rw.keys {
 			if i > 0 {
 				b.WriteByte(',')
 			}
@@ -161,12 +165,40 @@ func WriteJSON(w io.Writer, rows []Row, fields []Field, loc *time.Location) erro
 			case FieldTimestamp:
 				b.WriteString(strconv.FormatInt(r.CreateTime, 10))
 			default:
-				b.Write(jsonString(fieldText(r, f, loc)))
+				b.Write(jsonString(fieldText(r, f, rw.o.Loc)))
 			}
 		}
 		b.WriteString("}\n")
+	} else {
+		if rw.n == 0 {
+			headers := make([]string, len(rw.o.Fields))
+			for i, f := range rw.o.Fields {
+				headers[i] = f.Header()
+			}
+			b.WriteString(strings.Join(headers, "\t") + "\n")
+		}
+		for i, f := range rw.o.Fields {
+			rw.cells[i] = escapeCell(fieldText(r, f, rw.o.Loc), rw.o.MaxCellChars)
+		}
+		b.WriteString(strings.Join(rw.cells, "\t") + "\n")
+		rw.images = rw.images || strings.Contains(r.Body, "[img:")
 	}
-	if err := b.Flush(); err != nil {
+	rw.n++
+	// bufio keeps the first write error and returns it from every later
+	// write; a zero-length Write reports it without writing.
+	if _, err := b.Write(nil); err != nil {
+		return fmt.Errorf("Write output: %w", err)
+	}
+	return nil
+}
+
+// Close ends table output with the image hint when the body column showed an
+// image, and flushes.
+func (rw *RowWriter) Close() error {
+	if rw.o.Format == Table && rw.images && slices.Contains(rw.o.Fields, FieldBody) {
+		rw.b.WriteString("View images: tg media <chat> <id>... (ids from [img:<id>])\n")
+	}
+	if err := rw.b.Flush(); err != nil {
 		return fmt.Errorf("Write output: %w", err)
 	}
 	return nil

@@ -363,7 +363,7 @@ func queryCmd(e env.Env) *cobra.Command {
 	f.Var(has, "has", "Require a structured media type: voice, image, sticker, file, or video")
 	f.StringVar(&sender, "sender", "", "Only messages from this sender: me, an account id, or a name as shown")
 	f.StringVar(&since, "since", "", "Show messages after this time (ISO 8601 or relative: 5min, 1h, today)")
-	f.BoolVar(&allTime, "all-time", false, "Search the full history (the default; accepted for older scripts)")
+	f.BoolVar(&allTime, "all-time", false, "Print every match instead of the default 100 rows; --limit still caps it")
 	f.StringVar(&until, "until", "", "Show messages before this time (ISO 8601 or relative: 5min, 1h, today)")
 	f.UintVar(&limit, "limit", 100, "Maximum rows to print")
 	f.UintVar(&offset, "offset", 0, "Offset for pagination after global sorting")
@@ -383,6 +383,7 @@ func queryCmd(e env.Env) *cobra.Command {
 			contains: contains, not: notContains, rawContains: rawContains, has: has.values,
 			limit: limit, offset: offset, order: order.value, match: match.value, format: format.value,
 			maxCellChars: maxCell, anonymous: anonymous, official: official,
+			allRows: allTime && !cmd.Flags().Changed("limit"),
 		})
 	})
 	return cmd

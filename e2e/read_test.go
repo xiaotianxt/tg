@@ -200,9 +200,27 @@ func TestQuery(t *testing.T) {
 			stderrHas: []string{"unknown field 'bogus'"}},
 		{name: "query_cell_chars_too_big", args: []string{"query", "--contains", "a", "--max-cell-chars", "10001"},
 			stderrHas: []string{"--max-cell-chars must be <= 10000"}},
-		{name: "query_window_too_big", args: []string{"query", "--contains", "a", "--limit", "9000", "--offset", "1001"},
-			stderrHas: []string{"--limit plus --offset must be <= 10000"}},
 	})
+}
+
+// TestQueryAllTime pins the row limit contract: --all-time without --limit
+// prints every match, and an explicit --limit or --offset still applies.
+func TestQueryAllTime(t *testing.T) {
+	t.Parallel()
+	count := func(args ...string) int {
+		r := tg(t, append([]string{"query", "--since", "2000-01-01", "--format", "json", "--fields", "timestamp"}, args...)...).mustSucceed(t)
+		return strings.Count(r.Stdout, "\n")
+	}
+	all := count("--all-time")
+	if want := count("--limit", "1000000"); all != want || all < 20 {
+		t.Fatalf("--all-time: %d rows, want every match (%d)", all, want)
+	}
+	if got := count("--all-time", "--limit", "3"); got != 3 {
+		t.Errorf("--all-time --limit 3: %d rows, want 3", got)
+	}
+	if got := count("--all-time", "--offset", "10"); got != all-10 {
+		t.Errorf("--all-time --offset 10: %d rows, want %d", got, all-10)
+	}
 }
 
 func TestQueryJSON(t *testing.T) {

@@ -36,9 +36,8 @@ func TestValidate(t *testing.T) {
 		{"ok", func(*Options) {}, ""},
 		{"unlimited", func(o *Options) { o.Limited, o.Limit = false, 0 }, ""},
 		{"limit zero", func(o *Options) { o.Limit = 0 }, "--limit must be greater than 0"},
-		{"window", func(o *Options) { o.Limit, o.Offset = 9000, 1001 }, "--limit plus --offset must be <= 10000"},
-		{"window edge", func(o *Options) { o.Limit, o.Offset = 9000, 1000 }, ""},
-		{"window overflow", func(o *Options) { o.Limit, o.Offset = 1, math.MaxInt }, "--limit plus --offset must be <= 10000"},
+		{"large window", func(o *Options) { o.Limit, o.Offset = 1_000_000, 5_000_000 }, ""},
+		{"window overflow", func(o *Options) { o.Limit, o.Offset = 1, math.MaxInt }, "--limit plus --offset is too large"},
 		{"too many", func(o *Options) { o.Not = make([]string, 17) }, "--not accepts at most 16 values"},
 		{"blank", func(o *Options) { o.RawContains = []string{" "} }, "--raw-contains cannot be empty"},
 		{"long", func(o *Options) { o.Contains = []string{strings.Repeat("字", 257)} }, "--contains values must be <= 256 characters"},
@@ -136,6 +135,21 @@ func TestPlanTasksSplitsLargeTables(t *testing.T) {
 	assertCover(t, tasks, 1, 100000)
 	if first, last := tasks[0].Parts[0], tasks[7].Parts[0]; first.Start.Set || last.End.Set {
 		t.Errorf("outer ranges must be open: %+v %+v", first, last)
+	}
+}
+
+func TestPlanTasksKeepsIndexedTablesWhole(t *testing.T) {
+	// A rowid range would make SQLite scan rows instead of the sort_seq
+	// index, so an Indexed table is one open part, weighted by its rows in
+	// range, however large its rowid span.
+	big := span(1, 100000)
+	big.Indexed, big.InRange = true, 300
+	tasks := PlanTasks([][]RowIDSpan{{big}}, 2, ReadWhole)
+	if len(tasks) != 1 || len(tasks[0].Parts) != 1 || tasks[0].Weight != 300 {
+		t.Fatalf("got %+v", tasks)
+	}
+	if p := tasks[0].Parts[0]; p.Start.Set || p.End.Set {
+		t.Errorf("indexed table cut into a rowid range: %+v", p)
 	}
 }
 

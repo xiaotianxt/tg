@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/xiaotianxt/tg/internal/contacts"
 	"github.com/xiaotianxt/tg/internal/decode"
@@ -19,13 +20,19 @@ import (
 	"github.com/xiaotianxt/tg/internal/tgtime"
 )
 
-// Run validates o, reads every matching message across the message shards
-// and returns the requested window, ordered by create_time in o.Order (ties
-// keep shard, then table order). It is the entry point for the MCP query
-// tool; the CLI prints the result with Output.Write.
-func Run(st *store.Store, o Options) ([]Row, error) {
+// Stream validates o, finds every matching message across the message
+// shards and emits the requested window, ordered by create_time in o.Order
+// (ties keep shard, then table, then message order). Rows are emitted as they
+// are read back, so memory stays proportional to the matches' keys, not their
+// bodies; an emit error stops the stream and is returned.
+//
+// The first pass keeps only each match's ordering key: bodies are read only
+// when a filter needs them, and dropped once it has decided. The second pass
+// reads the window's rows back by rowid in output order from the same
+// snapshot, a few chunks ahead on parallel readers.
+func Stream(st *store.Store, o Options, emit func(Row) error) error {
 	if err := o.Validate(); err != nil {
-		return nil, err
+		return err
 	}
 	window, _ := o.window()
 	shards := st.MessageShards()
@@ -33,34 +40,50 @@ func Run(st *store.Store, o Options) ([]Row, error) {
 		shards = st.SessionShards()
 	}
 	if len(shards) == 0 {
-		return nil, errors.New("No message databases found in the source directory.")
+		return errors.New("No message databases found in the source directory.")
 	}
 	ctx, err := loadContext(st, o)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	mode := ReadWindow
 	if window == 0 || o.needsPostFilter() {
 		mode = ReadWhole
 	}
-	s := &scan{st: st, o: o, ctx: ctx, mode: mode, window: window, jobs: par.Jobs(o.Jobs, par.QueryScanAutoCap)}
+	s := &scan{st: st, o: o, ctx: ctx, mode: mode, window: window, jobs: par.Jobs(o.Jobs, par.QueryScanAutoCap),
+		pools: make([]connPool, len(shards))}
+	defer func() {
+		for i := range s.pools {
+			s.pools[i].close()
+		}
+	}()
 	cands, err := s.run(shards)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	slices.SortStableFunc(cands, func(a, b candidate) int {
 		if o.Order == msgdb.Newest {
-			return cmp.Compare(b.row.CreateTime, a.row.CreateTime)
+			return cmp.Compare(b.createTime, a.createTime)
 		}
-		return cmp.Compare(a.row.CreateTime, b.row.CreateTime)
+		return cmp.Compare(a.createTime, b.createTime)
 	})
 	cands = cands[min(o.Offset, len(cands)):]
 	if o.Limited {
 		cands = cands[:min(o.Limit, len(cands))]
 	}
-	out := make([]Row, len(cands))
-	for i := range cands {
-		out[i] = cands[i].finish()
+	return s.emit(cands, emit)
+}
+
+// Run is Stream collected into a slice, for callers that page over the whole
+// result, such as the MCP query tool.
+func Run(st *store.Store, o Options) ([]Row, error) {
+	var out []Row
+	err := Stream(st, o, func(r Row) error {
+		out = append(out, r)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -139,12 +162,21 @@ const (
 type RowIDSpan struct {
 	Lo, Hi int64
 	OK     bool
+	// Indexed marks a table whose --since range is a small part of it: it is
+	// read whole through the sort_seq index, never split into rowid ranges
+	// (a rowid range makes SQLite scan rows instead), and InRange estimates
+	// its rows in range.
+	Indexed bool
+	InRange uint64
 }
 
-// rows estimates the row count (rowids may be sparse), saturating.
+// rows estimates the rows to read (rowids may be sparse), saturating.
 func (s RowIDSpan) rows() uint64 {
 	if !s.OK {
 		return 0
+	}
+	if s.Indexed {
+		return s.InRange
 	}
 	n := uint64(s.Hi) - uint64(s.Lo) // Hi >= Lo, so this is the exact distance
 	if n == math.MaxUint64 {
@@ -205,7 +237,7 @@ func PlanTasks(spans [][]RowIDSpan, jobs int, mode ReadMode) []Task {
 		}
 		for table, span := range tables {
 			rows := span.rows()
-			split := mode == ReadWhole && rows > chunk
+			split := mode == ReadWhole && !span.Indexed && rows > chunk
 			if split || satAdd(packedRows, rows) > chunk {
 				flush()
 			}
@@ -269,6 +301,8 @@ type tablePlan struct {
 	table msgdb.Table
 	chat  resolve.Chat
 	span  RowIDSpan
+	// shard indexes the scan's shards and pools.
+	shard int
 }
 
 // shardPlan is what one shard's reads need, found once.
@@ -321,31 +355,161 @@ type scan struct {
 	mode   ReadMode
 	window int
 	jobs   int
+	// plans and pools are per shard; pools outlive run for emit's reads.
+	plans []shardPlan
+	pools []connPool
 }
 
-// candidate is a matched row. Ordering uses only create_time, so a row no
-// filter decoded is decoded once the final window is cut.
+// candidate is a match's ordering key and where to read it back.
 type candidate struct {
-	row     msgdb.Row
-	plan    *tablePlan
-	msg     resolve.Message
-	decoded bool
+	plan       *tablePlan
+	createTime int64
+	key        msgdb.OrderKey
 }
 
-func (c *candidate) decode() {
-	if !c.decoded {
-		c.msg = c.plan.chat.Decode(c.row, tgtime.Minutes(1))
-		c.decoded = true
+// decodeRow decodes a full row of the table into an output row.
+func (tp *tablePlan) decodeRow(r msgdb.Row) Row {
+	if !tp.table.Schema.HasLocalID {
+		// Old tables without local_id use the rowid as the message id.
+		r.LocalID, r.HasLocalID = r.RowID, true
+	}
+	m := tp.chat.Decode(r, tgtime.Minutes(1))
+	return Row{
+		Session: tp.chat.DisplayName, SessionID: tp.chat.Session.Username,
+		Sender: m.Sender, SenderID: m.SenderID,
+		LocalType: r.LocalType, CreateTime: r.CreateTime,
+		Body: m.Content, RawBody: r.Body,
 	}
 }
 
-func (c *candidate) finish() Row {
-	c.decode()
-	return Row{
-		Session: c.plan.chat.DisplayName, SessionID: c.plan.chat.Session.Username,
-		Sender: c.msg.Sender, SenderID: c.msg.SenderID,
-		LocalType: c.row.LocalType, CreateTime: c.row.CreateTime,
-		Body: c.msg.Content, RawBody: c.row.Body,
+// fetchChunk is how many consecutive output rows one reader reads back at a
+// time; chunksAhead per reader bounds the chunks read but not yet emitted.
+const (
+	fetchChunk  = 256
+	chunksAhead = 2
+)
+
+// emit reads cands back by rowid and emits them in order. Readers take chunks
+// in order and may run at most chunksAhead chunks each past the one being
+// emitted, so memory holds a few chunks of full rows at most.
+func (s *scan) emit(cands []candidate, emit func(Row) error) error {
+	chunks := (len(cands) + fetchChunk - 1) / fetchChunk
+	if chunks == 0 {
+		return nil
+	}
+	type chunk struct {
+		rows []Row
+		err  error
+		done chan struct{}
+	}
+	out := make([]chunk, chunks)
+	for i := range out {
+		out[i].done = make(chan struct{})
+	}
+	readers := min(s.jobs, chunks)
+	tokens := make(chan struct{}, readers*chunksAhead)
+	stop := make(chan struct{})
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range readers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := s.newRowReader()
+			defer r.close()
+			for {
+				select {
+				case tokens <- struct{}{}:
+				case <-stop:
+					return
+				}
+				i := int(next.Add(1) - 1)
+				if i >= chunks {
+					return
+				}
+				part := cands[i*fetchChunk : min((i+1)*fetchChunk, len(cands))]
+				out[i].rows, out[i].err = r.read(part)
+				close(out[i].done)
+			}
+		}()
+	}
+	var err error
+	for i := range out {
+		<-out[i].done
+		if err = out[i].err; err != nil {
+			break
+		}
+		for _, row := range out[i].rows {
+			if err = emit(row); err != nil {
+				break
+			}
+		}
+		if err != nil {
+			break
+		}
+		out[i].rows = nil
+		<-tokens
+	}
+	close(stop)
+	wg.Wait()
+	return err
+}
+
+// rowReader is one reader's connections, one per shard taken from the pool,
+// and its prepared lookups, one per table it has read.
+type rowReader struct {
+	s        *scan
+	conns    map[int]*sqlcipher.Conn
+	fetchers map[*tablePlan]*msgdb.Fetcher
+}
+
+func (s *scan) newRowReader() *rowReader {
+	return &rowReader{s: s, conns: map[int]*sqlcipher.Conn{}, fetchers: map[*tablePlan]*msgdb.Fetcher{}}
+}
+
+func (r *rowReader) read(cands []candidate) ([]Row, error) {
+	rows := make([]Row, len(cands))
+	for i, c := range cands {
+		f, err := r.fetcher(c.plan)
+		if err != nil {
+			return nil, err
+		}
+		row, err := f.Fetch(c.key.RowID)
+		if err != nil {
+			return nil, err
+		}
+		rows[i] = c.plan.decodeRow(row)
+	}
+	return rows, nil
+}
+
+func (r *rowReader) fetcher(tp *tablePlan) (*msgdb.Fetcher, error) {
+	if f, ok := r.fetchers[tp]; ok {
+		return f, nil
+	}
+	plan := &r.s.plans[tp.shard]
+	conn, ok := r.conns[tp.shard]
+	if !ok {
+		var err error
+		if conn, err = r.s.pools[tp.shard].get(r.s.st, plan.label); err != nil {
+			return nil, err
+		}
+		r.conns[tp.shard] = conn
+	}
+	f, err := msgdb.NewFetcher(conn, plan.label, tp.table, plan.name2id)
+	if err != nil {
+		return nil, err
+	}
+	r.fetchers[tp] = f
+	return f, nil
+}
+
+func (r *rowReader) close() {
+	for _, f := range r.fetchers {
+		f.Close()
+	}
+	for shard, conn := range r.conns {
+		r.s.pools[shard].put(conn)
 	}
 }
 
@@ -359,12 +523,7 @@ type partResult struct {
 // returns the rows in shard, table, message order, each table cut to the
 // window. Errors surface in the order a sequential read would hit them.
 func (s *scan) run(shards []string) ([]candidate, error) {
-	pools := make([]connPool, len(shards))
-	defer func() {
-		for i := range pools {
-			pools[i].close()
-		}
-	}()
+	pools := s.pools
 	idx := make([]int, len(shards))
 	for i := range idx {
 		idx[i] = i
@@ -382,8 +541,12 @@ func (s *scan) run(shards []string) ([]candidate, error) {
 		}
 		// The planning connection serves the first reader of this shard.
 		pools[i].put(conn)
+		for j := range p.tables {
+			p.tables[j].shard = i
+		}
 		return p
 	})
+	s.plans = plans
 
 	spans := make([][]RowIDSpan, len(plans))
 	for i, p := range plans {
@@ -438,9 +601,9 @@ func (s *scan) run(shards []string) ([]candidate, error) {
 			if fi == len(flat) || flat[fi].shard != si || flat[fi].table != p.table {
 				slices.SortFunc(tableRows, func(a, b candidate) int {
 					if s.o.Order == msgdb.Newest {
-						return b.row.Key.Compare(a.row.Key)
+						return b.key.Compare(a.key)
 					}
-					return a.row.Key.Compare(b.row.Key)
+					return a.key.Compare(b.key)
 				})
 				if s.window > 0 {
 					tableRows = tableRows[:min(s.window, len(tableRows))]
@@ -504,6 +667,12 @@ func (s *scan) planShard(label string, conn *sqlcipher.Conn) (shardPlan, error) 
 		if err != nil {
 			return p, err
 		}
+		span := RowIDSpan{Lo: lo, Hi: hi, OK: ok}
+		if ok && s.mode == ReadWhole && s.o.Since.Set && t.Schema.HasSortSeq {
+			if span, err = sinceSpan(conn, label, t.Name, span, s.o.Since.At); err != nil {
+				return p, err
+			}
+		}
 		username, known := s.ctx.tableSession[t.Name]
 		if !known {
 			if username, known = fromShard[t.Name]; !known {
@@ -519,10 +688,38 @@ func (s *scan) planShard(label string, conn *sqlcipher.Conn) (shardPlan, error) 
 				Names:       contacts.Names{Book: s.ctx.book, Mode: s.o.Mode},
 				Loc:         s.o.Loc,
 			},
-			span: RowIDSpan{Lo: lo, Hi: hi, OK: ok},
+			span: span,
 		})
 	}
 	return p, nil
+}
+
+// indexedFraction is the largest estimated share of a table in the --since
+// range still read through the sort_seq index; above it a rowid scan,
+// split across readers, reads fewer pages than index lookups.
+const indexedFraction = 0.5
+
+// sinceSpan estimates the share of a table's rows in the --since range from
+// its sort_seq bounds, taking rows as spread evenly over time, and marks the
+// span Indexed when that share is small.
+func sinceSpan(conn *sqlcipher.Conn, label, table string, span RowIDSpan, since int64) (RowIDSpan, error) {
+	lo, hi, ok, err := msgdb.SortSeqBounds(conn, label, table)
+	if err != nil || !ok {
+		return span, err
+	}
+	from := msgdb.SortSeqSince(since)
+	share := 1.0
+	switch {
+	case from > hi:
+		share = 0
+	case from > lo:
+		share = float64(hi-from) / float64(hi-lo)
+	}
+	if share < indexedFraction {
+		span.Indexed = true
+		span.InRange = uint64(math.Ceil(share * float64(span.rows())))
+	}
+	return span, nil
 }
 
 // runTask reads a task's parts in order on one pooled connection, stopping
@@ -562,23 +759,16 @@ func (s *scan) readPart(conn *sqlcipher.Conn, plan *shardPlan, tp *tablePlan, pa
 	if s.mode == ReadWindow {
 		so.Limit = s.window
 	}
+	so.KeysOnly = !o.needsBody()
 	var rows []candidate
 	err := msgdb.ScanTable(conn, plan.label, tp.table, plan.name2id, so, func(r msgdb.Row) error {
-		if len(o.Has) > 0 && !hasMedia(r, o.Has) {
+		if !so.KeysOnly && len(o.Has) > 0 && !hasMedia(r, o.Has) {
 			return nil
 		}
-		if !tp.table.Schema.HasLocalID {
-			// Old tables without local_id use the rowid as the message id.
-			r.LocalID, r.HasLocalID = r.RowID, true
+		if o.filtersBody() && !o.bodyMatches(tp.decodeRow(r).Body) {
+			return nil
 		}
-		c := candidate{row: r, plan: tp}
-		if o.filtersBody() {
-			c.decode()
-			if !o.bodyMatches(c.msg.Content) {
-				return nil
-			}
-		}
-		rows = append(rows, c)
+		rows = append(rows, candidate{plan: tp, createTime: r.CreateTime, key: r.Key})
 		return nil
 	})
 	return rows, err

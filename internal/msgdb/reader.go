@@ -127,6 +127,10 @@ type ScanOptions struct {
 	// can stop early. Otherwise the table is read in rowid order, which reads
 	// each page once, and callers sort afterwards (ReadTable does).
 	Limit int
+	// KeysOnly leaves Body and Packed empty and skips reading them, which is
+	// most of a row's size; a Fetcher reads the full row later. It cannot be
+	// combined with BodyLike, which matches compressed bodies after SQL.
+	KeysOnly bool
 }
 
 // ScanTable streams the selected rows of one table to yield, in index order
@@ -135,13 +139,8 @@ func ScanTable(conn *sqlcipher.Conn, label string, t Table, name2id map[int64]st
 	if o.FilterSenders && len(o.SenderRowIDs) == 0 {
 		return nil
 	}
-	localID := "NULL"
-	if t.Schema.HasLocalID {
-		localID = "local_id"
-	}
-	packed := "NULL"
-	if t.Schema.HasPackedMeta {
-		packed = PackedCol
+	if o.KeysOnly && len(o.BodyLike) > 0 {
+		panic("msgdb: KeysOnly cannot match BodyLike against compressed bodies")
 	}
 	orderCol := t.Schema.OrderColumn()
 
@@ -153,6 +152,11 @@ func ScanTable(conn *sqlcipher.Conn, label string, t Table, name2id map[int64]st
 	}
 	if o.Since.Set {
 		add("create_time >= ?", o.Since.At)
+		if t.Schema.HasSortSeq {
+			// create_time has no index, so without this every table is
+			// walked whole to find that nothing is recent. See SortSeqSince.
+			add("sort_seq >= ?", SortSeqSince(o.Since.At))
+		}
 	}
 	if o.Until.Set {
 		add("create_time < ?", o.Until.At)
@@ -195,8 +199,7 @@ func ScanTable(conn *sqlcipher.Conn, label string, t Table, name2id map[int64]st
 			order += " LIMIT " + strconv.Itoa(o.Limit)
 		}
 	}
-	sql := "SELECT " + localID + ", local_type, create_time, " + BodyCol + ", " + MarkerCol + ", " +
-		SenderCol + ", " + packed + ", " + orderCol + ", rowid FROM " + QuoteIdent(t.Name) +
+	sql := "SELECT " + rowSelect(t.Schema, o.KeysOnly) + " FROM " + QuoteIdent(t.Name) +
 		" WHERE " + strings.Join(where, " AND ") + order
 
 	st, err := conn.Prepare(sql)
@@ -234,8 +237,67 @@ func ScanTable(conn *sqlcipher.Conn, label string, t Table, name2id map[int64]st
 	}
 }
 
-// rowColumns is the column count of ScanTable's SELECT.
+// rowColumns is the column count of rowSelect.
 const rowColumns = 9
+
+// rowSelect is the column list readRow decodes. keysOnly selects NULL for the
+// body, its compression marker and the packed metadata.
+func rowSelect(s Schema, keysOnly bool) string {
+	localID, body, marker, packed := "NULL", BodyCol, MarkerCol, "NULL"
+	if s.HasLocalID {
+		localID = "local_id"
+	}
+	if s.HasPackedMeta {
+		packed = PackedCol
+	}
+	if keysOnly {
+		body, marker, packed = "NULL", "NULL", "NULL"
+	}
+	return localID + ", local_type, create_time, " + body + ", " + marker + ", " +
+		SenderCol + ", " + packed + ", " + s.OrderColumn() + ", rowid"
+}
+
+// Fetcher reads single rows of one table by rowid, with the columns and
+// decoding ScanTable uses. It is not safe for concurrent use.
+type Fetcher struct {
+	st      *sqlcipher.Stmt
+	label   string
+	name2id map[int64]string
+	vals    [rowColumns]sqlcipher.Value
+}
+
+// NewFetcher prepares row lookups on t. label names the shard in errors.
+func NewFetcher(conn *sqlcipher.Conn, label string, t Table, name2id map[int64]string) (*Fetcher, error) {
+	st, err := conn.Prepare("SELECT " + rowSelect(t.Schema, false) + " FROM " + QuoteIdent(t.Name) + " WHERE rowid = ?")
+	if err != nil {
+		return nil, fmt.Errorf("Prepare message lookup in %s: %w", label, err)
+	}
+	return &Fetcher{st: st, label: label, name2id: name2id}, nil
+}
+
+// Fetch reads the row with this rowid. The caller found the rowid on the
+// same read snapshot, so a missing row is an error.
+func (f *Fetcher) Fetch(rowid int64) (Row, error) {
+	defer f.st.Reset()
+	if err := f.st.Bind(rowid); err != nil {
+		return Row{}, fmt.Errorf("Look up message in %s: %w", f.label, err)
+	}
+	ok, err := f.st.Step()
+	if err != nil {
+		return Row{}, fmt.Errorf("Look up message in %s: %w", f.label, err)
+	}
+	if !ok {
+		return Row{}, fmt.Errorf("Message rowid %d vanished from %s within one snapshot", rowid, f.label)
+	}
+	row, _, err := readRow(f.st, &f.vals, f.name2id)
+	if err != nil {
+		return Row{}, fmt.Errorf("Look up message in %s: %w", f.label, err)
+	}
+	return row, nil
+}
+
+// Close finalizes the lookup statement.
+func (f *Fetcher) Close() { f.st.Finalize() }
 
 // readRow also reports whether the body was stored compressed.
 func readRow(st *sqlcipher.Stmt, vals *[rowColumns]sqlcipher.Value, name2id map[int64]string) (Row, bool, error) {
@@ -487,6 +549,23 @@ func RowIDBounds(conn *sqlcipher.Conn, label, table string) (lo, hi int64, ok bo
 	return lo, hi, hasLo && hasHi, nil
 }
 
+// SortSeqBounds returns the table's smallest and largest sort_seq, two
+// lookups on its sort_seq index; ok is false for an empty table.
+func SortSeqBounds(conn *sqlcipher.Conn, label, table string) (lo, hi int64, ok bool, err error) {
+	q := QuoteIdent(table)
+	var hasLo, hasHi bool
+	_, err = conn.QueryRow("SELECT (SELECT min(sort_seq) FROM "+q+"), (SELECT max(sort_seq) FROM "+q+")", nil,
+		func(st *sqlcipher.Stmt) error {
+			lo, hasLo = st.ColumnInt64(0), !st.ColumnIsNull(0)
+			hi, hasHi = st.ColumnInt64(1), !st.ColumnIsNull(1)
+			return nil
+		})
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("Message sort_seq bounds in %s: %w", label, err)
+	}
+	return lo, hi, hasLo && hasHi, nil
+}
+
 // CountRows counts the table's dated messages.
 func CountRows(conn *sqlcipher.Conn, label, table string) (int64, error) {
 	var n int64
@@ -536,4 +615,24 @@ func ScanSenders(conn *sqlcipher.Conn, label, table string, fn func(sender, crea
 		return fmt.Errorf("Read member activity in %s: %w", label, err)
 	}
 	return nil
+}
+
+// sortSeqSlack is how far, in seconds, a row's sort_seq may fall below its
+// create_time*1000 before SortSeqSince would miss it.
+const sortSeqSlack = 24 * 60 * 60
+
+// SortSeqSince is a lower bound on sort_seq for rows with create_time >=
+// since, so the sort_seq index can stand in for the create_time index the
+// tables lack.
+//
+// The client assigns sort_seq when it stores a message, as milliseconds
+// times 1000 plus a counter, and create_time is when the message was sent;
+// a message is never stored before it was sent, so sort_seq/1000 >=
+// create_time. Across 1.26M rows of a real account every row satisfied it:
+// all but 785 had sort_seq/1000 == create_time, and those 785 had sort_seq
+// 1 to 224 seconds later. The bound keeps a day of slack below since anyway,
+// so a clock skewed the other way by less than that still loses no row;
+// create_time >= since stays in the query and decides the result.
+func SortSeqSince(since int64) int64 {
+	return (since - sortSeqSlack) * 1000
 }

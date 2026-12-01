@@ -10,6 +10,7 @@ package query
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -24,8 +25,6 @@ import (
 const (
 	MaxKeywords     = 16
 	MaxKeywordChars = 256
-	// MaxWindow caps limit+offset, the rows each table may contribute.
-	MaxWindow = 10_000
 	// MaxCellChars caps --max-cell-chars.
 	MaxCellChars = 10_000
 )
@@ -161,10 +160,18 @@ func (o Options) window() (int, error) {
 	if !o.Limited {
 		return 0, nil
 	}
-	if o.Limit > MaxWindow || o.Offset > MaxWindow-o.Limit {
-		return 0, fmt.Errorf("--limit plus --offset must be <= %d", MaxWindow)
+	if o.Offset > math.MaxInt-o.Limit {
+		return 0, errors.New("--limit plus --offset is too large")
 	}
 	return o.Limit + o.Offset, nil
+}
+
+// needsBody reports whether the first pass must read bodies: to decode them
+// for --contains/--not, to match --raw-contains on compressed rows, or to
+// tell file and video messages apart. Image, voice and sticker are decided by
+// SQL on local_type alone.
+func (o Options) needsBody() bool {
+	return o.needsPostFilter() || len(o.RawContains) > 0
 }
 
 // filtersBody reports whether rows must be decoded while scanning.

@@ -138,7 +138,7 @@ Use `tg query --help` when the user asks what `query` can return or filter on.
 
 Query safety rules:
 
-- `search` and `query` cover the full local history unless `--since` / `--until` narrow it; `--all-time` is still accepted and changes nothing. `export` always writes the complete chat archive.
+- `search` and `query` cover the full local history unless `--since` / `--until` narrow it. `query` prints 100 rows by default; `query --all-time` prints every match (an explicit `--limit` still caps it), streamed with flat memory, so pair it with `--format json` and a file or pipe, not the chat. `export` always writes the complete chat archive.
 - `query` requires at least `--session`, `--contains`, `--raw-contains`, `--has`, `--sender`, or `--since`.
 - Empty `--contains` / `--not` values are rejected.
 - Use `--session`, `--since`, and a reasonable `--limit` when results could be large.

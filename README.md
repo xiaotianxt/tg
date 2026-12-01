@@ -150,7 +150,7 @@ tg messages "产品讨论群" --sender me --all-time
 
 `messages --since` 早于该会话本机最早一条记录时，会提示本机历史从何时开始，更早的消息不在本机。
 
-`search` 和 `query` 默认查询全部本地历史，用 `--since` / `--until` 缩小范围（`--all-time` 仍可传，已是默认行为）。为避免把所有会话的全部消息一次输出，`query` 至少需要 `--session`、`--contains`、`--raw-contains`、`--has`、`--sender` 或 `--since` 之一。
+`search` 和 `query` 默认查询全部本地历史，用 `--since` / `--until` 缩小范围。`query` 默认输出 100 条；加 `--all-time` 输出全部匹配（显式的 `--limit` 仍然生效），边读边输出，内存不随条数增长，例如 `tg query --since 2020-01-01 --all-time --format json > all.jsonl`。为避免把所有会话的全部消息一次输出，`query` 至少需要 `--session`、`--contains`、`--raw-contains`、`--has`、`--sender` 或 `--since` 之一。
 
 诊断：
 

@@ -16,6 +16,8 @@ type queryFlags struct {
 	limit, offset, maxCellChars           uint
 	order, match, format                  string
 	anonymous, official                   bool
+	// allRows is --all-time without --limit: every match is printed.
+	allRows bool
 }
 
 func runQuery(e env.Env, src *sourceFlags, f queryFlags) error {
@@ -41,7 +43,7 @@ func runQuery(e env.Env, src *sourceFlags, f queryFlags) error {
 	o := query.Options{
 		Session: f.session, Official: f.official, Contains: f.contains, Not: f.not, RawContains: f.rawContains,
 		Sender: f.sender, Since: since, Until: until,
-		Limit: int(f.limit), Limited: true, Offset: int(f.offset),
+		Limit: int(f.limit), Limited: !f.allRows, Offset: int(f.offset),
 		Mode: nameMode(f.anonymous), Jobs: int(src.jobs), Loc: e.Loc,
 	}
 	for _, h := range f.has {
@@ -66,14 +68,16 @@ func runQuery(e env.Env, src *sourceFlags, f queryFlags) error {
 		return err
 	}
 	defer st.Close()
-	rows, err := query.Run(st, o)
-	if err != nil {
+	rw := out.NewRowWriter(os.Stdout)
+	if err := query.Stream(st, o, rw.Write); err != nil {
+		// Rows already printed stay valid output; flush them before the error.
+		_ = rw.Close()
 		return err
 	}
-	if err := out.Write(os.Stdout, rows); err != nil {
+	if err := rw.Close(); err != nil {
 		return err
 	}
-	if len(rows) == 0 {
+	if rw.Count() == 0 {
 		// JSON lines stay machine-readable: the note goes to stderr.
 		w := os.Stdout
 		if out.Format == query.JSONLines {
