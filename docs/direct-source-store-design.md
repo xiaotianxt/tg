@@ -336,7 +336,8 @@ The direct-reader release is a breaking storage cleanup:
 - add matching `--db-dir` and `--output` options to `tg keys`, so every custom
   reader configuration has a complete key-generation and repair path;
 - retain `--jobs` as query-layer parallelism;
-- retain `keys`, including macOS LLDB and Linux GDB login capture;
+- retain `keys`, including macOS dtrace (LLDB fallback) and Linux kernel-uprobe
+  login capture;
 - rewrite `doctor` around source discovery, key coverage, SQLCipher, FTS, and
   WAL readability.
 

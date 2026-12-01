@@ -48,8 +48,8 @@ asks for cross the network.
 
 - Write tools. tg never sends messages or modifies the source databases, and
   MCP doesn't change that.
-- `keys` over MCP. Key capture reads process memory with LLDB/GDB and must stay
-  a deliberate manual step.
+- `keys` over MCP. Key capture reads process memory (dtrace on macOS, a kernel
+  uprobe on Linux) and must stay a deliberate manual step.
 - `export` over MCP in v1. It writes media files to disk; a later version can add
   a variant restricted to one output directory.
 - Multi-user or hosted deployment. There is exactly one owner: the person whose

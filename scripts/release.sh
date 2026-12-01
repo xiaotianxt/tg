@@ -364,8 +364,10 @@ license_line = keep_line(r'^  license .*$')
 native_decoder_dep = '  depends_on "ffmpeg"\n  depends_on "rust-" + "si" + "lk"\n'
 caveats = '''  def caveats
     <<~EOS
-      `tg keys --method login` uses LLDB on macOS or GDB on Linux while you log out and back in once.
-      Install Apple Command Line Tools on macOS, or GDB on Linux, when that mode is needed.
+      `tg keys --method login` captures key material while you log out and back in once.
+      It needs root. macOS uses dtrace (bundled with macOS), after an ad-hoc re-sign of
+      the client; `--method lldb-login` is a slower fallback needing Apple Command Line
+      Tools. Linux uses a kernel uprobe, which needs a mounted tracefs.
     EOS
   end
 '''
