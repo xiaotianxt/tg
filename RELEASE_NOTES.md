@@ -1,28 +1,28 @@
-## Reading no longer risks losing incoming messages
+## Faster time-bounded queries
 
-While the desktop client was running, a burst of tg commands could make it
-lose a message that arrived at the same moment: the chat list showed the
-message, but it never appeared in the chat. Upgrade before reading again.
+`--since` used to read every message of every chat to find the recent ones,
+so even `tg query --since 1d --limit 100` took about two seconds on a large
+account. It now jumps straight to the time range through the database's own
+ordering index:
 
-### What was wrong
+- `tg query --since 1d` and similar short ranges return in well under half a
+  second instead of about two seconds.
+- `--since` with `--contains`, `--not` or other filters is faster the same way.
+- `tg messages --since` benefits too.
 
-Before reading a database, tg briefly opened the live file to take a
-consistent snapshot. When the client did not hold a particular lock on the
-database's `-shm` index file, which happens on its busiest databases, that
-brief open made SQLite reset and rebuild the index while the client was still
-using it, and the client could drop a write in progress.
+Results are unchanged: the exact time filter still decides which messages are
+returned.
 
-### What changed
+## `query --all-time` prints every match
 
-- On macOS, tg no longer opens the client's live databases in SQLite at all.
-  It clones each database and its WAL, and checks the WAL header before and
-  after to confirm the two copies match. If the client rewrote the WAL in
-  between, tg clones again, up to three times, and then fails with a message
-  naming the database instead of reading the live file.
-- Where cloning is unavailable (Linux, or a temporary directory on another
-  volume), tg still reads the live file, but opens it so that SQLite can never
-  write or reset the client's `-shm`.
-- Snapshot directories left behind by a killed tg command are removed by a
-  later command once they are ten minutes old.
+- `tg query --all-time` without `--limit` now prints every match instead of
+  the default 100 rows. An explicit `--limit` or `--offset` still applies.
+- The 10,000-row cap on `--limit` plus `--offset` is gone.
+- Results are streamed: tg keeps only a small key per match while sorting and
+  reads each message back as it prints it, so memory no longer grows with
+  message size. A 10,000-row query over the full history now peaks at about
+  170 MB instead of about 1 GB, and exporting over a million messages works,
+  for example `tg query --since 2020-01-01 --all-time --format json > all.jsonl`.
 
-Command output and speed are unchanged.
+The default stays at 100 rows, so a query typed without a limit cannot flood a
+terminal or an agent's context.
