@@ -22,7 +22,11 @@ import (
 // a tracemem hex dump between sentinel lines, and exits. dtrace reads the
 // argument in-kernel and lets the process keep running, so unlike a debugger
 // breakpoint it never stops the client on each call. The predicate uses
-// dtrace's ABI-abstracted argN, so it covers both arm64 and x86_64.
+// dtrace's ABI-abstracted argN, so it covers both arm64 and x86_64. The 32-bit
+// int arguments (algorithm, prf, rounds) are masked to their low 32 bits: on
+// x86_64 the stack-passed rounds slot (and, defensively, the register-passed
+// enums) can carry garbage in the upper 4 bytes, which would make an exact
+// 64-bit compare silently never match.
 //
 // The tick clause makes dtrace exit on its own after the timeout, so a run that
 // never sees a matching call ends by closing its own output instead of relying
@@ -30,7 +34,7 @@ import (
 // %d is the self-timeout in seconds.
 const captureDTraceScriptFmt = `#pragma D option quiet
 pid$target:libcommonCrypto:CCKeyDerivationPBKDF:entry
-/arg0 == 2 && arg2 == 32 && arg4 == 16 && arg5 == 5 && arg6 == 256000/
+/(arg0 & 0xffffffff) == 2 && arg2 == 32 && arg4 == 16 && (arg5 & 0xffffffff) == 5 && (arg6 & 0xffffffff) == 256000/
 {
 	printf("TGCAP_BEGIN\n");
 	tracemem(copyin(arg1, 32), 32);
@@ -42,6 +46,31 @@ tick-%dsec
 	exit(1);
 }
 `
+
+// captureBeginMarker and captureEndMarker delimit the tracemem dump that
+// carries the key material on dtrace's stdout.
+const (
+	captureBeginMarker = "TGCAP_BEGIN"
+	captureEndMarker   = "TGCAP_END"
+)
+
+// redactCaptureBlock removes the tracemem dump between the sentinels so dtrace
+// stdout can be shown in an error without leaking the 32-byte key material. The
+// dump is replaced whenever TGCAP_BEGIN is present, running to TGCAP_END or, if
+// that marker is absent (truncated output), to the end of the string, so no key
+// hex can survive into an error message.
+func redactCaptureBlock(s string) string {
+	begin := strings.Index(s, captureBeginMarker)
+	if begin < 0 {
+		return s
+	}
+	const marker = "[redacted captured material]"
+	rest := s[begin+len(captureBeginMarker):]
+	if end := strings.Index(rest, captureEndMarker); end >= 0 {
+		return s[:begin] + marker + rest[end+len(captureEndMarker):]
+	}
+	return s[:begin] + marker
+}
 
 // findDTrace locates the dtrace binary, preferring one on PATH and falling
 // back to the stock macOS install path.
@@ -100,16 +129,21 @@ func dtraceCapture(ctx context.Context, pid int, dtracePath, workDir string, tim
 	}
 	clear(raw)
 
+	// A matching call prints the key as a tracemem dump on stdout, so any error
+	// branch that echoes dtrace stdout must redact that dump first; otherwise a
+	// capture that fired but failed to parse would leak the key into an error
+	// string on stderr/logs.
+	safeStdout := redactCaptureBlock(stdout.String())
 	if waitErr != nil {
 		message := fmt.Sprintf("dtrace key capture %s.%s%s",
 			waitErr,
-			labeledOutput("dtrace output", stdout.String()),
+			labeledOutput("dtrace output", safeStdout),
 			labeledOutput("dtrace error output", stderr.String()))
 		return nil, fmt.Errorf("%s", withDTraceRecoveryHint(message, stderr.String()))
 	}
 	message := fmt.Sprintf("dtrace key capture exited with %d but produced no usable key material.%s%s",
 		status.ExitCode(),
-		labeledOutput("dtrace output", stdout.String()),
+		labeledOutput("dtrace output", safeStdout),
 		labeledOutput("dtrace error output", stderr.String()))
 	return nil, fmt.Errorf("%s", withDTraceRecoveryHint(message, stderr.String()))
 }
@@ -146,24 +180,24 @@ func parseTracememBlock(stdout string, want int) ([]byte, error) {
 
 	begin := -1
 	for i, line := range lines {
-		if strings.TrimSpace(line) == "TGCAP_BEGIN" {
+		if strings.TrimSpace(line) == captureBeginMarker {
 			begin = i
 			break
 		}
 	}
 	if begin < 0 {
-		return nil, fmt.Errorf("dtrace output missing TGCAP_BEGIN sentinel")
+		return nil, fmt.Errorf("dtrace output missing %s sentinel", captureBeginMarker)
 	}
 
 	end := -1
 	for i := begin + 1; i < len(lines); i++ {
-		if strings.TrimSpace(lines[i]) == "TGCAP_END" {
+		if strings.TrimSpace(lines[i]) == captureEndMarker {
 			end = i
 			break
 		}
 	}
 	if end < 0 {
-		return nil, fmt.Errorf("dtrace output missing TGCAP_END sentinel")
+		return nil, fmt.Errorf("dtrace output missing %s sentinel", captureEndMarker)
 	}
 
 	out := make([]byte, 0, want)
@@ -177,6 +211,10 @@ func parseTracememBlock(stdout string, want int) ([]byte, error) {
 		fields := strings.Fields(line[colon+1:])
 		taken := 0
 		for _, tok := range fields {
+			// tracemem prints at most 16 hex bytes per data line, then the ascii
+			// gutter; the cap keeps a gutter token that happens to look like a
+			// hex pair from being decoded as a 17th byte. A tracemem format
+			// change would break this assumption (see redactCaptureBlock).
 			if taken >= 16 {
 				break
 			}
@@ -184,10 +222,9 @@ func parseTracememBlock(stdout string, want int) ([]byte, error) {
 				// First non-hex-pair token marks the start of the ascii gutter.
 				break
 			}
-			v, err := strconv.ParseUint(tok, 16, 8)
-			if err != nil {
-				return nil, fmt.Errorf("dtrace output has malformed hex on data line %d", i-begin)
-			}
+			// isHexPair guarantees exactly two hex digits, so this parse of an
+			// 8-bit value cannot fail.
+			v, _ := strconv.ParseUint(tok, 16, 8)
 			out = append(out, byte(v))
 			taken++
 			if len(out) >= want {

@@ -139,8 +139,10 @@ func ownHomebrewBinDir() string {
 }
 
 // EnsurePrivateDir creates path and missing parents with mode 0700, leaving
-// existing parents untouched. An existing symlink is an error. Under sudo the
-// created directories are handed back to the invoking user.
+// existing parents untouched. An existing path is accepted when it is, or is a
+// symlink to, a directory (e.g. /tmp -> /private/tmp); an existing non-directory
+// is an error. Under sudo the created directories are handed back to the
+// invoking user.
 func EnsurePrivateDir(path string) error {
 	if path == "" {
 		return nil
