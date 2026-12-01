@@ -47,10 +47,9 @@ tg skill install
 
 先打开并登录本机 Telegram 桌面版，然后提取数据库密钥。
 
-macOS 新版客户端需要在登录时捕获一次账号级 key material。`codesign` 只影响重签后启动的新进程：
+macOS 新版客户端需要在登录时捕获一次账号级 key material。默认用 dtrace 在内核侧读取参数，捕获期间不会像调试器那样停顿客户端。`codesign` 重签只影响重签后启动的新进程，并去掉硬化签名使 dtrace 可追踪：
 
 ```bash
-sudo DevToolsSecurity -enable
 osascript -e 'quit app "Telegram"'
 while pgrep -x Telegram >/dev/null; do sleep 1; done
 sudo codesign --force --deep --sign - /Applications/Telegram.app
@@ -58,7 +57,16 @@ open -a Telegram
 sudo tg keys --method login --timeout 180
 ```
 
-命令等待期间，在 Telegram 中退出账号并重新登录。需要 Apple Command Line Tools；若缺少 `lldb`，运行 `xcode-select --install`。若系统提示 Developer Tools 权限，请允许当前终端应用。
+命令等待期间，在 Telegram 中退出账号并重新登录。dtrace 随 macOS 自带，无需额外安装。
+
+若 dtrace 在你的环境里无法追踪客户端，可改用 LLDB 回退路径（它会在捕获期间停顿客户端，较慢，需要 Apple Command Line Tools，缺少 `lldb` 时运行 `xcode-select --install`）：
+
+```bash
+sudo DevToolsSecurity -enable
+sudo tg keys --method lldb-login --timeout 180
+```
+
+若系统提示 Developer Tools 权限，请允许当前终端应用。
 
 Linux 使用同一个接口，内部通过内核 uprobe 捕获（无需安装调试器）：
 

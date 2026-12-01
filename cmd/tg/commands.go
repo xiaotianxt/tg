@@ -107,8 +107,8 @@ func newRoot(e env.Env) *cobra.Command {
 func keysCmd(e env.Env) *cobra.Command {
 	var timeout, jobs uint
 	var dbDir, output string
-	method := newEnum("auto", "auto", "login")
-	method.aliases = map[string]string{"lldb-login": "login", "lldb-cold": "login", "gdb-login": "login"}
+	method := newEnum("auto", "auto", "login", "lldb-login")
+	method.aliases = map[string]string{"lldb-cold": "lldb-login", "gdb-login": "lldb-login"}
 	cmd := &cobra.Command{
 		Use:   "keys",
 		Short: "Refresh DB encryption keys from cached or captured account material",
@@ -133,11 +133,11 @@ func keysCmd(e env.Env) *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.UintVar(&timeout, "timeout", 30, "Timeout in seconds (180 with --method login)")
-	f.Var(method, "method", "Key extraction method [possible values: auto, login]")
+	f.Var(method, "method", "Key extraction method [possible values: auto, login, lldb-login]")
 	f.UintVar(&jobs, "jobs", 0, "Number of parallel key-derivation jobs (0 = auto)")
 	f.StringVar(&dbDir, "db-dir", "", "Path to encrypted source databases (auto-detected if omitted)")
 	f.StringVar(&output, "output", e.KeysPath(), "Output path for database keys")
-	_ = cmd.RegisterFlagCompletionFunc("method", cobra.FixedCompletions([]string{"auto", "login"}, cobra.ShellCompDirectiveNoFileComp))
+	_ = cmd.RegisterFlagCompletionFunc("method", cobra.FixedCompletions([]string{"auto", "login", "lldb-login"}, cobra.ShellCompDirectiveNoFileComp))
 	return cmd
 }
 

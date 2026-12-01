@@ -23,26 +23,39 @@ type Method int
 const (
 	// MethodAuto derives from already-cached account key material.
 	MethodAuto Method = iota
-	// MethodLogin captures fresh material from the running client with a
-	// debugger during a log-out/log-in, then derives.
+	// MethodLogin captures fresh material from the running client during a
+	// log-out/log-in, then derives. It uses the platform's non-stopping probe
+	// (dtrace on macOS, a kernel uprobe on Linux), which does not freeze the
+	// client the way a debugger breakpoint does.
 	MethodLogin
+	// MethodLoginLLDB is the macOS fallback that captures with LLDB instead of
+	// dtrace. It stops the client on every PBKDF2 call, so it is slower for the
+	// user; it exists for environments where dtrace cannot instrument the app.
+	MethodLoginLLDB
 )
 
 func (m Method) String() string {
-	if m == MethodLogin {
+	switch m {
+	case MethodLogin:
 		return "login"
+	case MethodLoginLLDB:
+		return "lldb-login"
+	default:
+		return "auto"
 	}
-	return "auto"
 }
 
-// ParseMethod maps a CLI method name to a Method. The login aliases name the
-// debugger and cold-start variants the old CLI accepted.
+// ParseMethod maps a CLI method name to a Method. "login" uses the platform's
+// non-stopping probe; the lldb/gdb aliases select the LLDB fallback the old CLI
+// named.
 func ParseMethod(s string) (Method, error) {
 	switch s {
 	case "", "auto":
 		return MethodAuto, nil
-	case "login", "lldb-login", "lldb-cold", "gdb-login":
+	case "login":
 		return MethodLogin, nil
+	case "lldb-login", "lldb-cold", "gdb-login":
+		return MethodLoginLLDB, nil
 	default:
 		return MethodAuto, fmt.Errorf("Unknown key extraction method: %s", s)
 	}
@@ -52,11 +65,22 @@ func ParseMethod(s string) (Method, error) {
 // Auto never waits on a user, so it only bounds derivation; login must give
 // the user time to log out and back in.
 func DefaultTimeout(m Method) int {
-	if m == MethodLogin {
+	if m == MethodLogin || m == MethodLoginLLDB {
 		return 180
 	}
 	return 30
 }
+
+// loginBackend selects how macOS captures fresh material during a login.
+type loginBackend int
+
+const (
+	// loginBackendDefault is the platform default: dtrace on macOS, uprobe on
+	// Linux.
+	loginBackendDefault loginBackend = iota
+	// loginBackendLLDB forces the macOS LLDB capture path.
+	loginBackendLLDB
+)
 
 // Outcome is the terminal state of a run, modeled explicitly instead of as an
 // optional path plus flags.
@@ -129,7 +153,9 @@ func Run(ctx context.Context, e env.Env, opts Options) (Result, error) {
 	case MethodAuto:
 		return runAuto(e, opts, keysPath)
 	case MethodLogin:
-		return runLogin(ctx, e, opts, keysPath, timeout)
+		return runLogin(ctx, e, opts, keysPath, timeout, loginBackendDefault)
+	case MethodLoginLLDB:
+		return runLogin(ctx, e, opts, keysPath, timeout, loginBackendLLDB)
 	default:
 		return Result{}, fmt.Errorf("Unknown key extraction method: %d", opts.Method)
 	}
@@ -174,14 +200,14 @@ func runAuto(e env.Env, opts Options, keysPath string) (Result, error) {
 
 // runLogin resolves db_storage, captures material with the platform debugger,
 // confirms it validates, caches it, then derives and writes keys.
-func runLogin(ctx context.Context, e env.Env, opts Options, keysPath string, timeout int) (Result, error) {
+func runLogin(ctx context.Context, e env.Env, opts Options, keysPath string, timeout int, backend loginBackend) (Result, error) {
 	dbStorage, err := resolveDBStorage(e, opts.DBDir)
 	if err != nil {
 		return Result{Outcome: OutcomeNoCoverage}, err
 	}
 	logx.Infof("Waiting for account key derivation in the desktop client.")
 	logx.Infof("Log out of the account, then log back in within %d seconds.", timeout)
-	material, err := loginCapture(ctx, e, dbStorage, timeout)
+	material, err := loginCapture(ctx, e, dbStorage, timeout, backend)
 	if err != nil {
 		return Result{Outcome: OutcomeBadMaterial}, err
 	}

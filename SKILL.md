@@ -33,16 +33,23 @@ Official accounts (subscription articles, and service notices such as payment re
 
 For a fresh setup, ask the user to open and log in to the desktop Telegram client first.
 
-On macOS, quit Telegram, enable developer tools, sign the app, and restart it:
+On macOS, quit Telegram, ad-hoc re-sign the app (this strips the hardened
+signature so the capture can read the login's key derivation), and restart it.
+The default `login` capture uses dtrace, which reads the material in-kernel and
+does not stop the client while attached:
 
 ```bash
-sudo DevToolsSecurity -enable
+osascript -e 'quit app "Telegram"'
+while pgrep -x Telegram >/dev/null; do sleep 1; done
 sudo codesign --force --deep --sign - /Applications/Telegram.app
 open -a Telegram
 sudo tg keys --method login --timeout 180
 ```
 
-If Telegram is installed somewhere else, use that `.app` path instead.
+If Telegram is installed somewhere else, use that `.app` path instead. If dtrace
+cannot trace the client in your environment, fall back to the LLDB path (slower;
+it stops the client on every PBKDF2 call): run `sudo DevToolsSecurity -enable`
+once, then `sudo tg keys --method lldb-login --timeout 180`.
 
 On Linux, start the same cross-platform login capture (a kernel uprobe is used,
 so no debugger needs installing):

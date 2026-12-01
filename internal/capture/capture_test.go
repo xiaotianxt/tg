@@ -12,8 +12,11 @@ func TestParseMethodAcceptsLoginAliases(t *testing.T) {
 			t.Fatalf("ParseMethod(%q) = (%v, %v)", s, m, err)
 		}
 	}
-	for _, s := range []string{"login", "lldb-login", "lldb-cold", "gdb-login"} {
-		if m, err := ParseMethod(s); err != nil || m != MethodLogin {
+	if m, err := ParseMethod("login"); err != nil || m != MethodLogin {
+		t.Fatalf("ParseMethod(\"login\") = (%v, %v)", m, err)
+	}
+	for _, s := range []string{"lldb-login", "lldb-cold", "gdb-login"} {
+		if m, err := ParseMethod(s); err != nil || m != MethodLoginLLDB {
 			t.Fatalf("ParseMethod(%q) = (%v, %v)", s, m, err)
 		}
 	}

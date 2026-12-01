@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/xiaotianxt/tg/internal/dict"
@@ -17,10 +18,12 @@ import (
 	"github.com/xiaotianxt/tg/internal/keys"
 )
 
-// loginCapture (macOS) authenticates sudo, finds the client process and lldb,
-// then runs the lldb script under sudo to read the account key material out
-// of the client's PBKDF2 call during a re-login.
-func loginCapture(ctx context.Context, e env.Env, _ string, timeout int) (*keys.Material, error) {
+// loginCapture (macOS) authenticates sudo, finds the client process, and reads
+// the account key material out of the client's PBKDF2 call during a re-login.
+// The default backend is dtrace, which reads the argument in-kernel without
+// stopping the client; loginBackendLLDB selects the slower LLDB fallback that
+// stops the process on every PBKDF2 call.
+func loginCapture(ctx context.Context, e env.Env, _ string, timeout int, backend loginBackend) (*keys.Material, error) {
 	if err := validateSudoCredentials(ctx, timeout); err != nil {
 		return nil, err
 	}
@@ -28,21 +31,30 @@ func loginCapture(ctx context.Context, e env.Env, _ string, timeout int) (*keys.
 	if err != nil {
 		return nil, fmt.Errorf("Cannot find desktop process: %w", err)
 	}
-	lldbPath, err := findLLDB()
+	workDir, err := os.MkdirTemp(e.TempDir, "tg-capture-")
+	if err != nil {
+		return nil, fmt.Errorf("Cannot create capture directory: %w", err)
+	}
+	defer os.RemoveAll(workDir)
+
+	if backend == loginBackendLLDB {
+		lldbPath, err := findLLDB()
+		if err != nil {
+			return nil, err
+		}
+		return lldbCapture(ctx, captureRequest{
+			pid:      pid,
+			lldbPath: lldbPath,
+			workDir:  workDir,
+			timeout:  timeout,
+		})
+	}
+
+	dtracePath, err := findDTrace()
 	if err != nil {
 		return nil, err
 	}
-	workDir, err := os.MkdirTemp(e.TempDir, "tg-lldb-material-")
-	if err != nil {
-		return nil, fmt.Errorf("Cannot create lldb capture directory: %w", err)
-	}
-	defer os.RemoveAll(workDir)
-	return lldbCapture(ctx, captureRequest{
-		pid:      pid,
-		lldbPath: lldbPath,
-		workDir:  workDir,
-		timeout:  timeout,
-	})
+	return dtraceCapture(ctx, pid, dtracePath, workDir, timeout)
 }
 
 func clientPID() (int, error) {
@@ -141,6 +153,9 @@ func lldbCapture(ctx context.Context, req captureRequest) (*keys.Material, error
 		"-o", "process continue",
 	)
 	cmd.Dir = req.workDir
+	// Own process group so a timeout/cancel can kill lldb's debugserver
+	// grandchild too (see killProcess).
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -210,9 +225,18 @@ func waitWithTimeout(ctx context.Context, cmd *exec.Cmd, timeoutSecs int) (proce
 }
 
 func killProcess(cmd *exec.Cmd) {
-	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
+	if cmd.Process == nil {
+		return
 	}
+	// The debugger/tracer runs under sudo and spawns a grandchild (lldb's
+	// debugserver, or dtrace) that inherits the stdout pipe. Killing only the
+	// direct child leaves the grandchild holding the pipe open, so cmd.Wait
+	// never returns. When the child was started with Setpgid, signal the whole
+	// process group so the grandchild is torn down too.
+	if pgid, err := syscall.Getpgid(cmd.Process.Pid); err == nil && pgid == cmd.Process.Pid {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	}
+	_ = cmd.Process.Kill()
 }
 
 type processStatus struct {

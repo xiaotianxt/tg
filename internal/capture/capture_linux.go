@@ -16,7 +16,7 @@ import (
 // offset, and registers a kernel uprobe that copies the material at the hook
 // during a re-login. Unlike the previous gdb flow it never attaches a debugger
 // to the client; the probe reads the buffer in kernel context at the hit.
-func loginCapture(ctx context.Context, _ env.Env, _ string, timeout int) (*keys.Material, error) {
+func loginCapture(ctx context.Context, _ env.Env, _ string, timeout int, _ loginBackend) (*keys.Material, error) {
 	identity, err := findInvokingUserMainProcess(dict.DesktopAppProcess())
 	if err != nil {
 		return nil, err
