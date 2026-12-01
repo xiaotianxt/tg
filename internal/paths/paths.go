@@ -153,8 +153,11 @@ func EnsurePrivateDir(path string) error {
 		}
 		return RestoreInvokingUserOwnership(path)
 	case errors.Is(err, fs.ErrExist):
-		st, lerr := os.Lstat(path)
-		if lerr == nil && st.IsDir() {
+		// Mkdir found an existing entry. Accept it when it is, or points at, a
+		// directory. os.Stat follows symlinks, so a symlinked path such as
+		// /tmp -> /private/tmp is treated as the directory it resolves to
+		// instead of being rejected as a non-directory.
+		if st, serr := os.Stat(path); serr == nil && st.IsDir() {
 			return nil
 		}
 		return err
