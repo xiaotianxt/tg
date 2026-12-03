@@ -170,7 +170,7 @@ func runAuto(e env.Env, opts Options, keysPath string) (Result, error) {
 	}
 	if !present {
 		return Result{Outcome: OutcomeNoMaterial}, fmt.Errorf(
-			"No usable cached account key material. Capture it once with:\n\n  sudo %s --method login --timeout 180",
+			"没有可用的本地缓存账号材料。请先捕获一次:\n\n  sudo %s login",
 			captureCommandHint(e, opts, keysPath))
 	}
 	defer material.Wipe()
@@ -188,13 +188,13 @@ func runAuto(e env.Env, opts Options, keysPath string) (Result, error) {
 		return Result{Outcome: OutcomeNoCoverage}, err
 	}
 	if derivation.IsComplete() || derivation.Derived() > 0 {
-		return writeAndReport("cached account material", keysPath, derivation)
+		return writeAndReport("本地缓存账号材料", keysPath, derivation)
 	}
 	if derivation.Total() > 0 {
-		logx.Warnf("Cached account key material did not cover %d database(s); a new capture is required.", len(derivation.Missing()))
+		logx.Warnf("本地缓存账号材料未覆盖 %d 个数据库,需要重新捕获一次。", len(derivation.Missing()))
 	}
 	return Result{Outcome: OutcomeNoCoverage, Databases: derivation.Outcomes}, fmt.Errorf(
-		"No usable cached account key material. Capture it once with:\n\n  sudo %s --method login --timeout 180",
+		"No usable cached account key material. Capture it once with:\n\n  sudo %s login",
 		captureCommandHint(e, opts, keysPath))
 }
 
@@ -205,8 +205,7 @@ func runLogin(ctx context.Context, e env.Env, opts Options, keysPath string, tim
 	if err != nil {
 		return Result{Outcome: OutcomeNoCoverage}, err
 	}
-	logx.Infof("Waiting for account key derivation in the desktop client.")
-	logx.Infof("Log out of the account, then log back in within %d seconds.", timeout)
+	logx.Infof("正在等待客户端的账号密钥派生……")
 	material, err := loginCapture(ctx, e, dbStorage, timeout, backend)
 	if err != nil {
 		return Result{Outcome: OutcomeBadMaterial}, err
@@ -228,13 +227,13 @@ func runLogin(ctx context.Context, e env.Env, opts Options, keysPath string, tim
 		}
 		if !valid {
 			return Result{Outcome: OutcomeBadMaterial}, fmt.Errorf(
-				"Captured account key material did not validate against any local database.")
+				"捕获到的账号材料无法匹配任何本地数据库。")
 		}
 	}
 	if err := keys.StoreMaterial(materialPath(e), material); err != nil {
 		return Result{Outcome: OutcomeBadMaterial}, err
 	}
-	return writeAndReport("captured account material", keysPath, derivation)
+	return writeAndReport("本次捕获的账号材料", keysPath, derivation)
 }
 
 func writeAndReport(label, keysPath string, d keys.Derivation) (Result, error) {
@@ -255,10 +254,10 @@ func writeAndReport(label, keysPath string, d keys.Derivation) (Result, error) {
 }
 
 func logDerivation(label string, d keys.Derivation) {
-	logx.Infof("Database keys from %s: %d reused, %d derived across %d new salt(s), %d total.",
+	logx.Infof("数据库密钥(来自%s):复用 %d,新派生 %d(跨 %d 个新 salt),共 %d。",
 		label, d.Reused(), d.Derived(), d.DerivedSalts, d.Total())
 	if missing := d.Missing(); len(missing) > 0 {
-		logx.Warnf("No verified key for %d database(s). Run with debug logging for source details.", len(missing))
+		logx.Warnf("有 %d 个数据库没有验证通过的密钥。用 debug 日志可查看来源细节。", len(missing))
 		logx.Debugf("Databases without a verified key: %v", missing)
 	}
 }

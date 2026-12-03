@@ -47,31 +47,27 @@ tg skill install
 
 先打开并登录本机 Telegram 桌面版，然后提取数据库密钥。
 
-macOS 新版客户端需要在登录时捕获一次账号级 key material。默认用 dtrace 在内核侧读取参数，捕获期间不会像调试器那样停顿客户端。`codesign` 重签只影响重签后启动的新进程，并去掉硬化签名使 dtrace 可追踪：
+macOS 新版客户端需要在登录时捕获一次账号级 key material。一条命令即可完成：`tg keys login` 会自动定位 app、在需要时 ad-hoc 重签（去掉硬化签名使 dtrace 可追踪）、必要时以你的身份重启客户端，然后挂上 dtrace 探针等待。dtrace 在内核侧读取参数，捕获期间不会像调试器那样停顿客户端，且随 macOS 自带、无需额外安装：
 
 ```bash
-osascript -e 'quit app "Telegram"'
-while pgrep -x Telegram >/dev/null; do sleep 1; done
-sudo codesign --force --deep --sign - /Applications/Telegram.app
-open -a Telegram
-sudo tg keys --method login --timeout 180
+sudo tg keys login
 ```
 
-命令等待期间，在 Telegram 中退出账号并重新登录。dtrace 随 macOS 自带，无需额外安装。
+命令等待期间，在 Telegram 中退出账号并重新登录一次（右下角「设置」->「退出登录」，然后重新登录）——这是触发密钥派生的步骤，也是唯一需要你手动做的动作。
 
-若 dtrace 在你的环境里无法追踪客户端，可改用 LLDB 回退路径（它会在捕获期间停顿客户端，较慢，需要 Apple Command Line Tools，缺少 `lldb` 时运行 `xcode-select --install`）：
+若 dtrace 在你的环境里无法追踪客户端，可改用 LLDB 回退路径（它会在捕获期间停顿客户端，较慢，且不会自动重启 app，需要先自行重签重开，并安装 Apple Command Line Tools，缺少 `lldb` 时运行 `xcode-select --install`）：
 
 ```bash
 sudo DevToolsSecurity -enable
-sudo tg keys --method lldb-login --timeout 180
+sudo tg keys lldb-login
 ```
 
 若系统提示 Developer Tools 权限，请允许当前终端应用。
 
-Linux 使用同一个接口，内部通过内核 uprobe 捕获（无需安装调试器）：
+Linux 使用同一个接口，内部通过内核 uprobe 捕获（无需安装调试器），客户端需已在运行：
 
 ```bash
-sudo tg keys --method login --timeout 180
+sudo tg keys login
 ```
 
 需要 root（CAP_SYS_ADMIN）以及已挂载、启用 `CONFIG_UPROBE_EVENTS` 的 tracefs
@@ -292,7 +288,7 @@ rm -rf ~/.tg/decrypted
 
 ### `task_for_pid failed`
 
-完全退出 Telegram，按“第一次使用”中的顺序重签、重启，再运行 `sudo tg keys --method login --timeout 180`。如果仍提示 `Not allowed to attach to process`，在 System Settings -> Privacy & Security -> Developer Tools 中允许当前终端，重启终端后重试。
+直接运行 `sudo tg keys login`——它会自动重签并重启客户端后再 attach。如果 dtrace 路径仍失败，改用 LLDB 回退：`sudo DevToolsSecurity -enable` 后 `sudo tg keys lldb-login`；若提示 `Not allowed to attach to process`，在 System Settings -> Privacy & Security -> Developer Tools 中允许当前终端，重启终端后重试。
 
 ### 没有会话或消息
 

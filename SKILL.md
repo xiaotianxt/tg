@@ -33,36 +33,33 @@ Official accounts (subscription articles, and service notices such as payment re
 
 For a fresh setup, ask the user to open and log in to the desktop Telegram client first.
 
-On macOS, quit Telegram, ad-hoc re-sign the app (this strips the hardened
-signature so the capture can read the login's key derivation), and restart it.
-The default `login` capture uses dtrace, which reads the material in-kernel and
-does not stop the client while attached:
+On macOS, a single command does the whole setup. `tg keys login` locates the
+app, ad-hoc re-signs it when needed (this strips the hardened signature so the
+capture can read the login's key derivation), restarts it as you if a fresh
+signature requires it, and then waits with a dtrace probe attached. dtrace reads
+the material in-kernel and does not stop the client while attached:
 
 ```bash
-osascript -e 'quit app "Telegram"'
-while pgrep -x Telegram >/dev/null; do sleep 1; done
-sudo codesign --force --deep --sign - /Applications/Telegram.app
-open -a Telegram
-sudo tg keys --method login --timeout 180
+sudo tg keys login
 ```
 
-If Telegram is installed somewhere else, use that `.app` path instead. If dtrace
-cannot trace the client in your environment, fall back to the LLDB path (slower;
-it stops the client on every PBKDF2 call): run `sudo DevToolsSecurity -enable`
-once, then `sudo tg keys --method lldb-login --timeout 180`.
+If dtrace cannot trace the client in your environment, fall back to the LLDB
+path (slower; it stops the client on every PBKDF2 call). It does not
+auto-restart the app, so re-sign and reopen it yourself first, then run
+`sudo DevToolsSecurity -enable` once and `sudo tg keys lldb-login`.
 
-On Linux, start the same cross-platform login capture (a kernel uprobe is used,
-so no debugger needs installing):
+On Linux, run the same login capture (a kernel uprobe is used, so no debugger
+needs installing); the client must already be running:
 
 ```bash
-sudo tg keys --method login --timeout 180
+sudo tg keys login
 ```
 
 This needs root (CAP_SYS_ADMIN) and a mounted tracefs with
 `CONFIG_UPROBE_EVENTS` (`/sys/kernel/tracing` or `/sys/kernel/debug/tracing`).
 If it is not mounted, run `sudo mount -t tracefs tracefs /sys/kernel/tracing`.
 
-While `login` is waiting, log out of the account in Telegram and log back in once. Then verify the direct reader:
+While `login` is waiting, log out of the account in Telegram and log back in once (this is the step that triggers the key derivation; it is the only manual action). Then verify the direct reader:
 
 ```bash
 tg sessions --top 50
@@ -205,8 +202,8 @@ Date, datetime, and displayed message times use the current system time zone.
 ## Troubleshooting
 
 - `Telegram is not running`: open and log in to the desktop Telegram client, then run `sudo tg keys`.
-- macOS `task_for_pid failed`: quit Telegram, sign it as above, reopen it, then run `sudo tg keys --method login --timeout 180` and log out/in once while it waits.
-- Linux capture failure: ensure tracefs is mounted (`sudo mount -t tracefs tracefs /sys/kernel/tracing`) and the kernel has `CONFIG_UPROBE_EVENTS`, then run `sudo tg keys --method login --timeout 180` and log out/in once while it waits.
+- macOS `task_for_pid failed` or dtrace permission errors: run `sudo tg keys login` (it re-signs and restarts the app for you) and log out/in once while it waits. If dtrace still cannot trace, fall back to `sudo tg keys lldb-login` after `sudo DevToolsSecurity -enable`.
+- Linux capture failure: ensure tracefs is mounted (`sudo mount -t tracefs tracefs /sys/kernel/tracing`) and the kernel has `CONFIG_UPROBE_EVENTS`, then run `sudo tg keys login` and log out/in once while it waits.
 - No chats or messages found: run `sudo tg keys`, then `tg doctor` and `tg sessions --top 50`.
 - Wrong chat matched: use `tg sessions --top 100` and rerun with the exact `tgid_...` or `...@chatroom`.
 - Missing media: open or download it in Telegram first, then retry `tg media CHAT <id>` or `tg export CHAT`.

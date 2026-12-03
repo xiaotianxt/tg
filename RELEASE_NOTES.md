@@ -1,23 +1,20 @@
-## macOS key capture no longer freezes the client
+## macOS key capture is now one command
 
-`tg keys --method login` on macOS used to attach LLDB and break on every
-key-derivation call, stopping the whole client for about 4 ms each time, so the
-app felt laggy for the whole capture.
+Setting up key capture on macOS used to be a manual sequence: quit the client,
+ad-hoc re-sign the app, reopen it, then run a long `keys` command. `tg keys
+login` now does all of that itself.
 
-- The `login` method now reads the account key material with dtrace, in-kernel,
-  without stopping the client. There is no added pause while capture runs.
-- dtrace ships with macOS, so nothing extra is installed. The ad-hoc re-sign of
-  the client (which strips the hardened signature) is still required so the
-  capture can read the login.
-- `DevToolsSecurity -enable` is no longer needed for the default path.
-- The old debugger path stays as a fallback for environments where dtrace cannot
-  trace the client: `sudo tg keys --method lldb-login` (slower; it stops the
-  client on every PBKDF2 call, and needs the Apple Command Line Tools). The
-  `lldb-cold` and `gdb-login` aliases now map to `lldb-login`.
+- `tg keys login` locates the app bundle, ad-hoc re-signs it only when it is not
+  already signed that way, and — when that re-sign applies to a running client —
+  stops it and relaunches it as the invoking user so dtrace can attach. A client
+  that is already prepared is left in place and attached to directly.
+- The only manual step left is the log-out/log-in that triggers the key
+  derivation; the command waits for it with the probe attached.
+- The method can be given as an argument: `tg keys login`, `tg keys auto`,
+  `tg keys lldb-login`. `--method` still works. `--timeout` is no longer needed
+  for login — it already defaults to 180 seconds.
+- The LLDB fallback (`tg keys lldb-login`) is unchanged: it does not
+  auto-restart the app, so re-sign and reopen it yourself first.
 
-Linux is unchanged: it captures through a kernel uprobe.
-
-## Fixes
-
-- `tg keys --output` now accepts a path inside a symlinked directory instead of
-  failing the private-directory check.
+Linux is unchanged: `tg keys login` captures through a kernel uprobe against the
+already-running client.

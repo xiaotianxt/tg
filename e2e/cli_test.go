@@ -235,11 +235,13 @@ func TestKeysErrors(t *testing.T) {
 	missing := filepath.Join(e.Tmp, "no-such-db_storage")
 	out := filepath.Join(e.Tmp, "keys.json")
 	r := e.run(t, "keys", "--db-dir", missing, "--output", out)
-	r.mustFail(t, 1, "No usable cached account key material", "tg keys --db-dir", "--method login")
+	r.mustFail(t, 1, "没有可用的本地缓存账号材料", "tg keys --db-dir", "login")
 	if _, err := os.Stat(out); err == nil {
 		t.Error("a failed keys run wrote the output file")
 	}
 	e.run(t, "keys", "--method", "bogus").mustFail(t, 2, "bogus")
+	e.run(t, "keys", "bogus").mustFail(t, 1, "bogus")
+	e.run(t, "keys", "login", "--method", "login").mustFail(t, 1, "once")
 }
 
 // realAppNames renders the public cover name the way installed skills and

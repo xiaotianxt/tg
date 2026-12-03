@@ -16,20 +16,19 @@ import (
 	"github.com/xiaotianxt/tg/internal/dict"
 	"github.com/xiaotianxt/tg/internal/env"
 	"github.com/xiaotianxt/tg/internal/keys"
+	"github.com/xiaotianxt/tg/internal/logx"
 )
 
-// loginCapture (macOS) authenticates sudo, finds the client process, and reads
-// the account key material out of the client's PBKDF2 call during a re-login.
-// The default backend is dtrace, which reads the argument in-kernel without
-// stopping the client; loginBackendLLDB selects the slower LLDB fallback that
-// stops the process on every PBKDF2 call.
+// loginCapture (macOS) authenticates sudo, then reads the account key material
+// out of the client's PBKDF2 call during a re-login. The default dtrace backend
+// orchestrates its own setup (ad-hoc re-sign plus, when needed, relaunching the
+// client as the user) via prepareClientForCapture and reads the argument
+// in-kernel without stopping the client. loginBackendLLDB selects the slower
+// fallback that keeps the manual setup contract and stops the process on every
+// PBKDF2 call.
 func loginCapture(ctx context.Context, e env.Env, _ string, timeout int, backend loginBackend) (*keys.Material, error) {
 	if err := validateSudoCredentials(ctx, timeout); err != nil {
 		return nil, err
-	}
-	pid, err := clientPID()
-	if err != nil {
-		return nil, fmt.Errorf("Cannot find desktop process: %w", err)
 	}
 	workDir, err := os.MkdirTemp(e.TempDir, "tg-capture-")
 	if err != nil {
@@ -37,7 +36,15 @@ func loginCapture(ctx context.Context, e env.Env, _ string, timeout int, backend
 	}
 	defer os.RemoveAll(workDir)
 
+	// The LLDB fallback keeps the manual contract: it attaches to a client the
+	// user has already re-signed and relaunched. Its own error hints cover the
+	// setup, and it exists precisely for environments where the dtrace path (and
+	// its automation) does not work.
 	if backend == loginBackendLLDB {
+		pid, err := clientPID()
+		if err != nil {
+			return nil, fmt.Errorf("Cannot find desktop process: %w", err)
+		}
 		lldbPath, err := findLLDB()
 		if err != nil {
 			return nil, err
@@ -54,7 +61,18 @@ func loginCapture(ctx context.Context, e env.Env, _ string, timeout int, backend
 	if err != nil {
 		return nil, err
 	}
-	return dtraceCapture(ctx, pid, dtracePath, workDir, timeout)
+	// Re-sign the bundle and bring up a traceable instance for the user, so the
+	// only thing left for them is the log-out/log-in that triggers the key
+	// derivation.
+	prep, err := prepareClientForCapture(ctx, e)
+	if err != nil {
+		return nil, err
+	}
+	if prep.relaunched {
+		logx.Infof("已重新签名并重启%s,以便追踪其登录。", dict.AppLocalizedName)
+	}
+	logx.Infof("现在请在%s里退出登录,再重新登录一次(右下角「设置」->「退出登录」,然后重新登录)。请在 %d 秒内完成。", dict.AppLocalizedName, timeout)
+	return dtraceCapture(ctx, prep.pid, dtracePath, workDir, timeout)
 }
 
 func clientPID() (int, error) {
@@ -121,7 +139,7 @@ func findLLDB() (string, error) {
 		}
 	}
 	return "", fmt.Errorf(
-		"lldb is required for `keys --method login`; install Apple Command Line Tools with `xcode-select --install`.%s", detail)
+		"lldb is required for `keys lldb-login`; install Apple Command Line Tools with `xcode-select --install`.%s", detail)
 }
 
 type captureRequest struct {
@@ -196,7 +214,7 @@ func withAttachRecoveryHint(message, errorOutput string) string {
 	return message + "\n\nmacOS denied the lldb/debugserver attach. Enable Developer Tools access for " +
 		"this terminal, restart the terminal, and retry. You can initialize the system setting " +
 		"with:\n\n  sudo DevToolsSecurity -enable\n\nThen rerun:\n\n  " +
-		"sudo tg keys --method login --timeout 180"
+		"sudo tg keys lldb-login"
 }
 
 // waitWithTimeout waits for cmd, killing it and returning an error when the

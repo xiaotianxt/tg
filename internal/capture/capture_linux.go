@@ -9,6 +9,7 @@ import (
 	"github.com/xiaotianxt/tg/internal/dict"
 	"github.com/xiaotianxt/tg/internal/env"
 	"github.com/xiaotianxt/tg/internal/keys"
+	"github.com/xiaotianxt/tg/internal/logx"
 )
 
 // loginCapture (Linux) pins the client process identity, locates the
@@ -32,6 +33,7 @@ func loginCapture(ctx context.Context, _ env.Env, _ string, timeout int, _ login
 	if err != nil {
 		return nil, err
 	}
+	logx.Infof("现在请退出登录,再重新登录一次(设置 -> 退出登录,然后重新登录)。请在 %d 秒内完成。", timeout)
 	return uprobeCapture(ctx, uprobeRequest{
 		identity:        identity,
 		fileOffset:      fileOffset,

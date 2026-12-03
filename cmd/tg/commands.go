@@ -110,10 +110,19 @@ func keysCmd(e env.Env) *cobra.Command {
 	method := newEnum("auto", "auto", "login", "lldb-login")
 	method.aliases = map[string]string{"lldb-cold": "lldb-login", "gdb-login": "lldb-login"}
 	cmd := &cobra.Command{
-		Use:   "keys",
-		Short: "Refresh DB encryption keys from cached or captured account material",
-		Args:  cobra.NoArgs,
-		RunE: run(func(cmd *cobra.Command, _ []string) error {
+		Use:       "keys [method]",
+		Short:     "Refresh DB encryption keys from cached or captured account material",
+		Args:      cobra.MaximumNArgs(1),
+		ValidArgs: []string{"auto", "login", "lldb-login"},
+		RunE: run(func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				if cmd.Flags().Changed("method") {
+					return errors.New("specify the method once: either as an argument or with --method")
+				}
+				if err := method.Set(args[0]); err != nil {
+					return err
+				}
+			}
 			m, err := capture.ParseMethod(method.value)
 			if err != nil {
 				return err
@@ -127,13 +136,13 @@ func keysCmd(e env.Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(os.Stdout, "Keys saved to: %s\n", res.KeysPath)
+			_, err = fmt.Fprintf(os.Stdout, "密钥已保存到:%s\n", res.KeysPath)
 			return err
 		}),
 	}
 	f := cmd.Flags()
-	f.UintVar(&timeout, "timeout", 30, "Timeout in seconds (180 with --method login)")
-	f.Var(method, "method", "Key extraction method [possible values: auto, login, lldb-login]")
+	f.UintVar(&timeout, "timeout", 30, "Timeout in seconds (defaults to 180 for login)")
+	f.Var(method, "method", "Key extraction method, or pass it as an argument [possible values: auto, login, lldb-login]")
 	f.UintVar(&jobs, "jobs", 0, "Number of parallel key-derivation jobs (0 = auto)")
 	f.StringVar(&dbDir, "db-dir", "", "Path to encrypted source databases (auto-detected if omitted)")
 	f.StringVar(&output, "output", e.KeysPath(), "Output path for database keys")

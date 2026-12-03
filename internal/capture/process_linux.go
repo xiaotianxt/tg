@@ -99,7 +99,7 @@ func findInvokingUserMainProcess(processName string) (*processIdentity, error) {
 // returning that user's uid from SUDO_UID.
 func invokingUserUID() (uint32, error) {
 	if os.Geteuid() != 0 {
-		return 0, fmt.Errorf("Linux login capture must be started with `sudo tg keys --method login`.")
+		return 0, fmt.Errorf("Linux login capture must be started with `sudo tg keys login`.")
 	}
 	raw := os.Getenv("SUDO_UID")
 	if raw == "" {

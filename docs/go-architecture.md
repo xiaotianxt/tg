@@ -25,7 +25,7 @@ above it.
 | `internal/msgdb` | message table naming (`Msg_` + md5), schema probe, Name2Id, shard iteration (chat shards `message_N.db`, official-account shards `biz_message_N.db`), **the single raw-row reader** used by history, query and export |
 | `internal/voice` | native voice payload sniffing and the decoder protocol |
 | `internal/media` | media base discovery, export media index, per-id image cache, kvcomm media keys, V2 decrypt, sticker decrypt, ffmpeg conversion |
-| `internal/capture` | the `keys` flow as an explicit state machine; `lldb` (macOS), kernel uprobe + ELF hook locator + process identity (Linux) |
+| `internal/capture` | the `keys` flow as an explicit state machine; dtrace probe + capture orchestration, with an LLDB fallback (macOS), kernel uprobe + ELF hook locator + process identity (Linux) |
 | `internal/keys` | all_keys.json read/write (atomic, 0600), page-1 HMAC check, PBKDF2 derivation grouped by salt, key_material.bin |
 | `internal/decode` | **pure**: message types, byte-level XML scanning, protobuf wire reader, packed_info, decompression, `Decode(Raw, Ctx)`, media classification |
 | `internal/tgtime` | pure time parsing (`Parse(s, now, loc)`), buckets, local formatting |
@@ -65,9 +65,26 @@ above it.
   voice codec is "native voice"; its four-letter name is assembled from
   pieces in `internal/dict`, never written literally.
 
+## macOS key capture
+
+`keys login` on macOS reads the account key material from the client's PBKDF2
+call with a dtrace pid-provider probe, which copies the argument in-kernel
+without stopping the process (`internal/capture/dtrace_darwin.go`). The probe
+requires a process macOS allows to be traced, so the bundle must carry an ad-hoc
+signature and a client already running under its hardened signature must be
+relaunched to pick one up. `prepareClientForCapture`
+(`internal/capture/orchestrate_darwin.go`) does this automatically: it locates
+the bundle, ad-hoc re-signs it only when it is not already (idempotent), and,
+when that re-sign happened to a running client, stops it and relaunches it as the
+invoking user via `launchctl asuser $SUDO_UID open -b`, since a GUI app must not
+run as root. It then waits for the new process and attaches. The one manual step
+is the log-out/log-in that triggers the key derivation. The LLDB path
+(`lldb_darwin.go`) stays as a fallback and keeps the old attach-to-a-prepared-
+client contract.
+
 ## Linux key capture
 
-`keys --method login` on Linux captures the account key material with a kernel
+`keys login` on Linux captures the account key material with a kernel
 uprobe instead of attaching a debugger to the client. The ELF hook locator
 finds the account-material function's virtual address; the program headers
 convert it to a file offset, and a uprobe is registered against that offset in
@@ -90,7 +107,7 @@ dedicated trace instance scoped to the client process set (`set_event_pid` +
 `event-fork`) and filtered to the material length, and the flow is an explicit
 state machine (`captureState`) whose cleanup removes the event, the probe
 definition and the instance on every exit — success, timeout, Ctrl-C or error —
-so no uprobe is ever left registered. macOS is unchanged (`lldb_darwin.go`).
+so no uprobe is ever left registered.
 
 ## Tests
 

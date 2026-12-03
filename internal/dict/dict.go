@@ -41,6 +41,11 @@ var (
 	MsgPackedMetaColumn        = decode(42, 59, 57, 49, 63, 62, 5, 51, 52, 60, 53, 5, 62, 59, 46, 59)
 )
 
+// BundleID is the client's macOS application bundle identifier. The sandbox
+// container directory is named with the same identifier, so it doubles as the
+// value used to launch or quit the app by id.
+func BundleID() string { return containerID }
+
 // DesktopAppProcess is the client's process name on this platform.
 func DesktopAppProcess() string {
 	if runtime.GOOS == "linux" {
