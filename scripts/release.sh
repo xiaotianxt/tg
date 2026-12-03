@@ -364,11 +364,27 @@ license_line = keep_line(r'^  license .*$')
 native_decoder_dep = '  depends_on "ffmpeg"\n  depends_on "rust-" + "si" + "lk"\n'
 caveats = '''  def caveats
     <<~EOS
-      `tg keys --method login` captures key material while you log out and back in once.
-      It needs root. macOS uses dtrace (bundled with macOS), after an ad-hoc re-sign of
-      the client; `--method lldb-login` is a slower fallback needing Apple Command Line
-      Tools. Linux uses a kernel uprobe, which needs a mounted tracefs.
+      `tg keys login` captures key material while you log out and back in once.
+      It needs root. macOS uses dtrace (bundled with macOS), after an ad-hoc re-sign
+      of the client; `tg keys lldb-login` is a slower fallback needing Apple Command
+      Line Tools. Linux uses a kernel uprobe, which needs a mounted tracefs.
+
+      The MCP server runs as a Homebrew service, off by default. Start it on demand
+      with `brew services run tg` (this login session) or `brew services start tg`
+      (also at every login). `brew upgrade` restarts it automatically while running.
     EOS
+  end
+'''
+
+# The MCP server is defined as a service so `brew services` manages it and
+# `brew upgrade` restarts a running instance. It is not started automatically;
+# the user runs `brew services run/start tg` when they want it.
+service_block = '''  service do
+    run [opt_bin/"tg", "mcp", "serve"]
+    keep_alive true
+    process_type :background
+    log_path var/"log/tg-mcp.log"
+    error_log_path var/"log/tg-mcp.log"
   end
 '''
 
@@ -401,6 +417,7 @@ path.write_text(f'''class Tg < Formula
 
 {native_decoder_dep}
 {caveats}
+{service_block}
   def install
     bin.install "tg"
     doc.install "LICENSE", "THIRD_PARTY_LICENSES"
