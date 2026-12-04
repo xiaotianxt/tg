@@ -1091,6 +1091,21 @@ func decodeLocationContent(content string) string {
 }
 
 func decodeCallContent(content string) string {
+	// A VoIP bubble message keeps <duration>0</duration> and puts the real,
+	// already-formatted length in the <msg> CDATA (e.g. "Duration: 23:39"), or a
+	// status phrase for a call that never connected. Other call messages carry
+	// the length only in <duration> seconds, so <msg> is preferred but not
+	// required.
+	if msg, ok := ExtractXMLTag(content, "msg"); ok {
+		// Older call messages nest <duration> inside <msg>, so a <msg> that still
+		// holds markup is a container, not a summary: fall through to <duration>.
+		if msg = trimSpace(StripCDATA(msg)); msg != "" && !strings.Contains(msg, "<") {
+			if secs, ok := parseClockDuration(msg); ok {
+				return "[通话] " + formatCallDuration(secs)
+			}
+			return "[通话] " + msg
+		}
+	}
 	secs, ok := ExtractXMLTagInt(content, "duration")
 	if !ok {
 		for _, w := range strings.Fields(content) {
@@ -1100,13 +1115,53 @@ func decodeCallContent(content string) string {
 			}
 		}
 	}
-	if !ok {
+	if !ok || secs <= 0 {
 		return "[通话]"
 	}
-	if mins := secs / 60; mins > 0 {
-		return "[通话] " + itoa(mins) + "分" + itoa(secs%60) + "秒"
+	return "[通话] " + formatCallDuration(secs)
+}
+
+// formatCallDuration renders a call length in seconds as 小时/分/秒, dropping
+// leading zero units.
+func formatCallDuration(secs int64) string {
+	if h := secs / 3600; h > 0 {
+		return itoa(h) + "小时" + itoa((secs%3600)/60) + "分" + itoa(secs%60) + "秒"
 	}
-	return "[通话] " + itoa(secs%60) + "秒"
+	if m := secs / 60; m > 0 {
+		return itoa(m) + "分" + itoa(secs%60) + "秒"
+	}
+	return itoa(secs%60) + "秒"
+}
+
+// parseClockDuration reads a clock like "23:39" or "1:02:03" from a call's <msg>
+// summary (ignoring a label prefix such as "Duration:" or "通话时长") and returns
+// the total seconds.
+func parseClockDuration(s string) (int64, bool) {
+	fields := strings.Fields(s)
+	for i := len(fields) - 1; i >= 0; i-- {
+		if secs, ok := parseColonClock(fields[i]); ok {
+			return secs, true
+		}
+	}
+	return 0, false
+}
+
+// parseColonClock parses "MM:SS" or "HH:MM:SS" into seconds; it rejects any
+// token that is not two or three colon-separated non-negative integers.
+func parseColonClock(tok string) (int64, bool) {
+	parts := strings.Split(tok, ":")
+	if len(parts) < 2 || len(parts) > 3 {
+		return 0, false
+	}
+	var total int64
+	for _, p := range parts {
+		n, err := strconv.ParseInt(p, 10, 64)
+		if err != nil || n < 0 {
+			return 0, false
+		}
+		total = total*60 + n
+	}
+	return total, true
 }
 
 func decodeMailContent(content string) string {
