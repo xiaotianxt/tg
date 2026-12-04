@@ -42,8 +42,14 @@ func Run(e env.Env, o Options) render.DoctorReport {
 	r.tool("ffmpeg", ffmpeg, err)
 	decoder, err := voice.ResolveDecoder(e)
 	r.tool("voice decoder", decoder.Path, err)
-	kf, haveKeys := r.keys(o.KeysPath)
-	root := r.source(e, o.DBDir, kf, haveKeys)
+	ks, ksErr := keys.LoadKeyStore(o.KeysPath)
+	root := selectSource(e, o.DBDir, ks)
+	var kf keys.KeyFile
+	if ks != nil && root != "" {
+		kf, _ = ks.Resolve(root)
+	}
+	r.keys(o.KeysPath, ks, ksErr)
+	root = r.source(o.DBDir, root, kf)
 
 	var st *store.Store
 	if root != "" {
@@ -101,20 +107,23 @@ func (r *report) tool(label, path string, err error) {
 	r.status(label, render.StatusOK, path)
 }
 
-func (r *report) keys(path string) (keys.KeyFile, bool) {
-	kf, err := keys.LoadKeyFile(path)
+// keys reports the keys line for the whole file: how many usable keys it holds
+// across every account. Per-account coverage is a separate source check.
+func (r *report) keys(path string, ks *keys.KeyStore, loadErr error) {
 	switch {
-	case err != nil:
-		r.status("keys", render.StatusError, err.Error())
-		return nil, false
-	case kf == nil:
+	case loadErr != nil:
+		r.status("keys", render.StatusError, loadErr.Error())
+		return
+	case ks == nil:
 		r.status("keys", render.StatusMissing, path)
-		return nil, false
+		return
 	}
 	usable := 0
-	for rel := range kf {
-		if hasUsableKey(kf, rel) {
-			usable++
+	for _, kf := range ks.KeyFiles() {
+		for rel := range kf {
+			if hasUsableKey(kf, rel) {
+				usable++
+			}
 		}
 	}
 	if usable == 0 {
@@ -122,25 +131,48 @@ func (r *report) keys(path string) (keys.KeyFile, bool) {
 	} else {
 		r.status("keys", render.StatusOK, fmt.Sprintf("%d keys in %s", usable, path))
 	}
-	return kf, true
 }
 
-// source reports the source directory and its message shards, returning
-// the directory or "" when there is none.
-func (r *report) source(e env.Env, requested string, kf keys.KeyFile, haveKeys bool) string {
-	root := requested
-	if requested != "" {
-		if st, err := os.Stat(requested); err != nil || !st.IsDir() {
-			r.status("source db dir", render.StatusMissing, requested)
-			return ""
+// selectSource resolves which db_storage to diagnose: an explicit --db-dir when
+// it exists, otherwise the auto-detected account whose keys the store holds
+// (falling back to the most recently active). It emits no status; source does.
+func selectSource(e env.Env, dbDir string, ks *keys.KeyStore) string {
+	if dbDir != "" {
+		if st, err := os.Stat(dbDir); err == nil && st.IsDir() {
+			return dbDir
 		}
-	} else if e.Home != "" {
-		root = paths.FindDBStorageDir(e.Home)
-	}
-	if root == "" {
-		r.status("source db dir", render.StatusMissing, "auto-detection failed")
 		return ""
 	}
+	if e.Home == "" {
+		return ""
+	}
+	candidates := paths.FindDBStorageDirs(e.Home)
+	if len(candidates) == 0 {
+		return ""
+	}
+	if len(candidates) > 1 && ks != nil {
+		for _, cand := range candidates {
+			if _, ok := ks.Resolve(cand); ok {
+				return cand
+			}
+		}
+	}
+	return candidates[0]
+}
+
+// source reports the source directory and its message shards, returning the
+// directory or "" when there is none. requested is the raw --db-dir (for the
+// missing-path message); root is the resolved directory from selectSource.
+func (r *report) source(requested, root string, kf keys.KeyFile) string {
+	if root == "" {
+		if requested != "" {
+			r.status("source db dir", render.StatusMissing, requested)
+		} else {
+			r.status("source db dir", render.StatusMissing, "auto-detection failed")
+		}
+		return ""
+	}
+	haveKeys := kf != nil
 	r.status("source db dir", render.StatusOK, root)
 
 	files, err := store.CollectSourceDatabases(root)

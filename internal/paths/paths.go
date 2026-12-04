@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -30,38 +31,90 @@ func KeysPath() string { return filepath.Join(StateDir(), "all_keys.json") }
 // KeyMaterialPath is the default cached account key material location.
 func KeyMaterialPath() string { return filepath.Join(StateDir(), "key_material.bin") }
 
-// KeyRecoveryCommand is the shell command that rebuilds keys for dbDir.
+// KeyRecoveryCommand is the shell command that rebuilds keys. It pins --db-dir
+// only when one was given explicitly; an auto-detected directory is left off so
+// the rebuild scans every local account (the signed-in one may differ from the
+// one that failed), which matters on multi-account machines.
 func KeyRecoveryCommand(dbDir, keysPath string) string {
-	return "tg keys --db-dir " + shellQuote(dbDir) + " --output " + shellQuote(keysPath)
+	cmd := "tg keys"
+	if dbDir != "" {
+		cmd += " --db-dir " + shellQuote(dbDir)
+	}
+	return cmd + " --output " + shellQuote(keysPath)
 }
 
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// FindDBStorageDir returns the first db_storage directory under the client's
-// account directories, or "" when none exists.
+// FindDBStorageDir returns the db_storage directory of the most recently
+// active account, or "" when none exists. It is FindDBStorageDirs(home)[0].
 func FindDBStorageDir(home string) string {
+	dirs := FindDBStorageDirs(home)
+	if len(dirs) == 0 {
+		return ""
+	}
+	return dirs[0]
+}
+
+// FindDBStorageDirs returns every db_storage directory under the client's
+// account directories, most recently active first. Activity is ranked by the
+// mtime of each account's session database, the file the client rewrites on
+// login and on incoming messages, so the account currently signed into sorts
+// ahead of dormant ones; ties and unreadable files fall back to the discovery
+// order. A single-account machine returns one entry, so callers that take the
+// first keep their previous behavior.
+func FindDBStorageDirs(home string) []string {
+	var dirs []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		if seen[p] || !isDir(p) {
+			return
+		}
+		seen[p] = true
+		dirs = append(dirs, p)
+	}
 	for _, root := range dict.AccountFilesCandidateDirs(home) {
 		for _, account := range subdirs(root) {
-			if direct := filepath.Join(account, "db_storage"); isDir(direct) {
-				return direct
-			}
+			add(filepath.Join(account, "db_storage"))
 			for _, child := range subdirs(account) {
-				if nested := filepath.Join(child, "db_storage"); isDir(nested) {
-					return nested
-				}
+				add(filepath.Join(child, "db_storage"))
 			}
 		}
 	}
-	for _, version := range subdirs(dict.AppSupportDir(home)) {
-		for _, account := range subdirs(version) {
-			if dir := filepath.Join(account, "db_storage"); isDir(dir) {
-				return dir
+	// The application-support layout is only a fallback for installs that keep
+	// no account-files directory, matching the original single-result search.
+	if len(dirs) == 0 {
+		for _, version := range subdirs(dict.AppSupportDir(home)) {
+			for _, account := range subdirs(version) {
+				add(filepath.Join(account, "db_storage"))
 			}
 		}
 	}
-	return ""
+	type ranked struct {
+		path  string
+		mtime int64
+	}
+	rs := make([]ranked, len(dirs))
+	for i, d := range dirs {
+		rs[i] = ranked{path: d, mtime: storageActivity(d)}
+	}
+	sort.SliceStable(rs, func(i, j int) bool { return rs[i].mtime > rs[j].mtime })
+	for i := range rs {
+		dirs[i] = rs[i].path
+	}
+	return dirs
+}
+
+// storageActivity is the Unix mtime of the account's session database, or 0
+// when it cannot be read. It only orders candidates; the matching account is
+// decided by key validation, never by this heuristic.
+func storageActivity(dbStorage string) int64 {
+	st, err := os.Stat(filepath.Join(dbStorage, "session", "session.db"))
+	if err != nil {
+		return 0
+	}
+	return st.ModTime().Unix()
 }
 
 func subdirs(dir string) []string {

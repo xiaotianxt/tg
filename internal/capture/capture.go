@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/xiaotianxt/tg/internal/env"
 	"github.com/xiaotianxt/tg/internal/keys"
@@ -175,20 +176,37 @@ func runAuto(e env.Env, opts Options, keysPath string) (Result, error) {
 	}
 	defer material.Wipe()
 
-	dbStorage, err := resolveDBStorage(e, opts.DBDir)
+	candidates, err := candidateStorages(e, opts.DBDir)
 	if err != nil {
 		return Result{Outcome: OutcomeNoCoverage}, err
 	}
-	existing, err := loadExistingKeys(keysPath)
+	dbStorage, ok, err := firstMatchingStorage(candidates, material.Bytes())
+	if err != nil {
+		return Result{Outcome: OutcomeNoCoverage}, err
+	}
+	if !ok {
+		// Cached material opens none of the local accounts, so a fresh capture
+		// is required (the signed-in account changed, or the cache is stale).
+		return Result{Outcome: OutcomeNoCoverage}, fmt.Errorf(
+			"本地缓存账号材料未匹配任何账号,需要重新捕获一次:\n\n  sudo %s login",
+			captureCommandHint(e, opts, keysPath))
+	}
+	if opts.DBDir == "" && dbStorage != candidates[0] {
+		// Cached material belongs to an account that is not the most recently
+		// active one, so auto derives for that account, not the signed-in one.
+		logx.Warnf("缓存的账号材料对应的不是最近活跃的账号;若要为当前登录账号派生,请运行 sudo tg keys login。")
+	}
+	store, err := loadKeyStore(keysPath)
 	if err != nil {
 		return Result{Outcome: OutcomeBadMaterial}, err
 	}
+	existing, _ := store.Resolve(dbStorage)
 	derivation, err := keys.DeriveFromStorage(material.Bytes(), dbStorage, existing, opts.Jobs)
 	if err != nil {
 		return Result{Outcome: OutcomeNoCoverage}, err
 	}
 	if derivation.IsComplete() || derivation.Derived() > 0 {
-		return writeAndReport("本地缓存账号材料", keysPath, derivation)
+		return writeAndReport("本地缓存账号材料", keysPath, dbStorage, store, derivation)
 	}
 	if derivation.Total() > 0 {
 		logx.Warnf("本地缓存账号材料未覆盖 %d 个数据库,需要重新捕获一次。", len(derivation.Missing()))
@@ -198,47 +216,95 @@ func runAuto(e env.Env, opts Options, keysPath string) (Result, error) {
 		captureCommandHint(e, opts, keysPath))
 }
 
-// runLogin resolves db_storage, captures material with the platform debugger,
-// confirms it validates, caches it, then derives and writes keys.
+// runLogin captures material with the platform debugger, selects the account it
+// opens among the local candidates, then caches the material, derives, and
+// merges the account's keys into all_keys.json.
 func runLogin(ctx context.Context, e env.Env, opts Options, keysPath string, timeout int, backend loginBackend) (Result, error) {
-	dbStorage, err := resolveDBStorage(e, opts.DBDir)
+	// Resolve the candidate accounts before the capture so a bad --db-dir or a
+	// machine with no accounts fails fast, before the user spends the login
+	// window. One capture serves every account; the matching db_storage is
+	// chosen afterwards by validating the material, so a multi-account machine
+	// no longer needs --db-dir to target the account just logged into.
+	candidates, err := candidateStorages(e, opts.DBDir)
 	if err != nil {
 		return Result{Outcome: OutcomeNoCoverage}, err
 	}
+	// Load the keys file before the capture so a corrupt or unreadable one fails
+	// now, not after the user has spent the whole login window.
+	store, err := loadKeyStore(keysPath)
+	if err != nil {
+		return Result{Outcome: OutcomeBadMaterial}, err
+	}
 	logx.Infof("正在等待客户端的账号密钥派生……")
-	material, err := loginCapture(ctx, e, dbStorage, timeout, backend)
+	material, err := loginCapture(ctx, e, "", timeout, backend)
 	if err != nil {
 		return Result{Outcome: OutcomeBadMaterial}, err
 	}
 	defer material.Wipe()
 
-	existing, err := loadExistingKeys(keysPath)
+	dbStorage, ok, err := firstMatchingStorage(candidates, material.Bytes())
 	if err != nil {
 		return Result{Outcome: OutcomeBadMaterial}, err
 	}
+	if !ok {
+		return Result{Outcome: OutcomeBadMaterial}, fmt.Errorf(
+			"捕获到的账号材料无法匹配任何本地数据库。已尝试的账号目录:\n  %s",
+			strings.Join(candidates, "\n  "))
+	}
+
+	existing, _ := store.Resolve(dbStorage)
 	derivation, err := keys.DeriveFromStorage(material.Bytes(), dbStorage, existing, opts.Jobs)
 	if err != nil {
 		return Result{Outcome: OutcomeBadMaterial}, err
 	}
-	if derivation.Derived() == 0 {
-		valid, err := keys.ValidatesAgainstStorage(material.Bytes(), dbStorage)
-		if err != nil {
-			return Result{Outcome: OutcomeBadMaterial}, err
-		}
-		if !valid {
-			return Result{Outcome: OutcomeBadMaterial}, fmt.Errorf(
-				"捕获到的账号材料无法匹配任何本地数据库。")
-		}
-	}
 	if err := keys.StoreMaterial(materialPath(e), material); err != nil {
 		return Result{Outcome: OutcomeBadMaterial}, err
 	}
-	return writeAndReport("本次捕获的账号材料", keysPath, derivation)
+	return writeAndReport("本次捕获的账号材料", keysPath, dbStorage, store, derivation)
 }
 
-func writeAndReport(label, keysPath string, d keys.Derivation) (Result, error) {
+// candidateStorages lists the db_storage directories a capture or derivation
+// may target: the single --db-dir when set, otherwise every discovered account
+// ordered most-recently-active first. The order only decides which account is
+// tried first; key validation decides which one actually matches.
+func candidateStorages(e env.Env, dbDir string) ([]string, error) {
+	if dbDir != "" {
+		if st, err := os.Stat(dbDir); err == nil && st.IsDir() {
+			return []string{dbDir}, nil
+		}
+		return nil, fmt.Errorf("Source database directory does not exist: %s", dbDir)
+	}
+	if e.UserHome == "" {
+		return nil, fmt.Errorf("Cannot find home directory for source discovery")
+	}
+	dirs := paths.FindDBStorageDirs(e.UserHome)
+	if len(dirs) == 0 {
+		return nil, fmt.Errorf("Cannot auto-detect the source database directory; use --db-dir")
+	}
+	return dirs, nil
+}
+
+// firstMatchingStorage returns the first candidate whose page 1 the material
+// derives a verifying key for, and whether any matched.
+func firstMatchingStorage(candidates []string, material *[32]byte) (string, bool, error) {
+	for _, root := range candidates {
+		valid, err := keys.ValidatesAgainstStorage(material, root)
+		if err != nil {
+			return "", false, err
+		}
+		if valid {
+			return root, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+func writeAndReport(label, keysPath, dbStorage string, store *keys.KeyStore, d keys.Derivation) (Result, error) {
 	logDerivation(label, d)
-	if err := keys.WriteKeyFile(keysPath, d.Keys); err != nil {
+	// Replace only this account's bucket so other signed-in accounts' keys in
+	// the same file survive a single-account capture.
+	store.Set(dbStorage, d.Keys)
+	if err := store.WriteTo(keysPath); err != nil {
 		return Result{Outcome: OutcomeNoCoverage, Databases: d.Outcomes}, err
 	}
 	outcome := OutcomeComplete
@@ -262,35 +328,19 @@ func logDerivation(label string, d keys.Derivation) {
 	}
 }
 
-// loadExistingKeys reads all_keys.json for key reuse. Unlike the Rust flow,
-// which silently discarded a malformed keys file, a corrupt existing file is
-// reported so the user can inspect it before it is replaced.
-func loadExistingKeys(path string) (keys.KeyFile, error) {
-	kf, err := keys.LoadKeyFile(path)
+// loadKeyStore reads all_keys.json for key reuse and merging. Unlike the Rust
+// flow, which silently discarded a malformed keys file, a corrupt existing file
+// is reported so the user can inspect it before it is replaced. An absent file
+// yields an empty store ready to receive this account's keys.
+func loadKeyStore(path string) (*keys.KeyStore, error) {
+	ks, err := keys.LoadKeyStore(path)
 	if err != nil {
 		return nil, fmt.Errorf("%w; remove %s and retry", err, path)
 	}
-	if kf == nil {
-		kf = keys.KeyFile{}
+	if ks == nil {
+		ks = keys.NewKeyStore()
 	}
-	return kf, nil
-}
-
-func resolveDBStorage(e env.Env, dbDir string) (string, error) {
-	if dbDir != "" {
-		if st, err := os.Stat(dbDir); err == nil && st.IsDir() {
-			return dbDir, nil
-		}
-		return "", fmt.Errorf("Source database directory does not exist: %s", dbDir)
-	}
-	if e.UserHome == "" {
-		return "", fmt.Errorf("Cannot find home directory for source discovery")
-	}
-	root := paths.FindDBStorageDir(e.UserHome)
-	if root == "" {
-		return "", fmt.Errorf("Cannot auto-detect the source database directory; use --db-dir")
-	}
-	return root, nil
+	return ks, nil
 }
 
 // materialPath follows the configured state directory rather than a fixed
@@ -299,15 +349,9 @@ func materialPath(e env.Env) string {
 	return filepath.Join(e.StateDir, filepath.Base(paths.KeyMaterialPath()))
 }
 
-func captureCommandHint(e env.Env, opts Options, keysPath string) string {
-	dbDir := opts.DBDir
-	if dbDir == "" {
-		if resolved, err := resolveDBStorage(e, ""); err == nil {
-			dbDir = resolved
-		}
-	}
-	if dbDir == "" {
-		return "tg keys"
-	}
-	return paths.KeyRecoveryCommand(dbDir, keysPath)
+// captureCommandHint is the command that rebuilds keys. It keeps an explicit
+// --db-dir but never pins an auto-detected one, so the suggested rerun scans
+// every local account instead of locking onto the one that just failed.
+func captureCommandHint(_ env.Env, opts Options, keysPath string) string {
+	return paths.KeyRecoveryCommand(opts.DBDir, keysPath)
 }

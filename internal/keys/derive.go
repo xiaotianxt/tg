@@ -133,6 +133,42 @@ func ValidatesAgainstStorage(material *[32]byte, dbStorage string) (bool, error)
 	return false, nil
 }
 
+// matchStorage reports whether kf holds a key that still verifies against at
+// least one encrypted database under dbStorage. It identifies which account a
+// keys file belongs to: a key derived for one account never verifies another
+// account's page 1, so a true result means these keys open this db_storage. The
+// check runs the cheap page-1 HMAC per database, not the KDF.
+//
+// A database whose page 1 cannot be read (a freshly created or partially written
+// *.db shorter than one page) is skipped, not treated as a mismatch: it must not
+// turn a keys file that opens this account into "no keys", only a genuine dir
+// error does.
+func matchStorage(kf KeyFile, dbStorage string) (bool, error) {
+	sources, err := CollectSourceDatabases(dbStorage)
+	if err != nil {
+		return false, err
+	}
+	for _, src := range sources {
+		page1, err := ReadPage1(src.FullPath, src.RelPath)
+		if err != nil {
+			continue
+		}
+		if len(page1) >= len(sqliteHeader) &&
+			subtle.ConstantTimeCompare(page1[:len(sqliteHeader)], sqliteHeader) == 1 {
+			continue // plaintext database: no key to match
+		}
+		var p encryptedPage
+		p.rel = src.RelPath
+		p.page1 = page1
+		copy(p.salt[:], page1[:saltSize])
+		if key := validExistingKey(kf, p); key != nil {
+			clear(key[:])
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func loadEncryptedPages(dbStorage string) ([]encryptedPage, error) {
 	sources, err := CollectSourceDatabases(dbStorage)
 	if err != nil {

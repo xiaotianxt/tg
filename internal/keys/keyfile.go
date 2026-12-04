@@ -68,25 +68,40 @@ func ReadPage1(path, label string) ([]byte, error) {
 	return page, nil
 }
 
-// LoadKeyFile reads path. It returns nil, nil when the file does not exist,
-// and rejects non-regular files and files readable by group or others.
-func LoadKeyFile(path string) (KeyFile, error) {
+// readPrivate reads a keys file, returning (nil, false, nil) when it is absent
+// and rejecting a non-regular file or one readable by group or others. The
+// caller owns the returned bytes and must clear them.
+func readPrivate(path string) ([]byte, bool, error) {
 	st, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("Cannot inspect keys file %s: %w", path, err)
+		return nil, false, fmt.Errorf("Cannot inspect keys file %s: %w", path, err)
 	}
 	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("Keys path is not a regular file: %s", path)
+		return nil, false, fmt.Errorf("Keys path is not a regular file: %s", path)
 	}
 	if st.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("Keys file must not be accessible by group or others: %s", path)
+		return nil, false, fmt.Errorf("Keys file must not be accessible by group or others: %s", path)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("Cannot read keys file %s: %w", path, err)
+		return nil, false, fmt.Errorf("Cannot read keys file %s: %w", path, err)
+	}
+	return data, true, nil
+}
+
+// LoadKeyFile reads one account's flat keys file. It returns nil, nil when the
+// file does not exist, and rejects non-regular files and files readable by
+// group or others.
+func LoadKeyFile(path string) (KeyFile, error) {
+	data, present, err := readPrivate(path)
+	if err != nil {
+		return nil, err
+	}
+	if !present {
+		return nil, nil
 	}
 	defer clear(data)
 	var kf KeyFile

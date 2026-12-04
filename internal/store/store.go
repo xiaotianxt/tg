@@ -43,19 +43,24 @@ type entry struct {
 // Discover resolves the database directory (auto-detected under $HOME when
 // dbDir is empty), loads keys from keysPath, and catalogs every *.db file.
 func Discover(dbDir, keysPath string) (*Store, error) {
-	root, err := resolveRoot(dbDir)
+	ks, loadErr := keys.LoadKeyStore(keysPath)
+	root, raw, err := resolveRoot(dbDir, ks)
 	if err != nil {
 		return nil, err
 	}
-	recovery := paths.KeyRecoveryCommand(root, keysPath)
-	raw, err := LoadKeyFile(keysPath)
-	if err != nil {
-		return nil, fmt.Errorf("%w; repair with: %s", err, recovery)
+	// Keep an explicit --db-dir in the recovery hint but never pin an
+	// auto-detected one, so the suggested rebuild scans every local account.
+	recovery := paths.KeyRecoveryCommand(dbDir, keysPath)
+	if loadErr != nil {
+		return nil, fmt.Errorf("%w; repair with: %s", loadErr, recovery)
 	}
-	if raw == nil {
+	if ks == nil {
 		return nil, fmt.Errorf("Database keys are missing at %s; run: %s", keysPath, recovery)
 	}
-	keys, err := decodeKeys(raw)
+	if raw == nil {
+		return nil, fmt.Errorf("Database keys for %s are missing at %s; run: %s", root, keysPath, recovery)
+	}
+	keysMap, err := decodeKeys(raw)
 	if err != nil {
 		return nil, fmt.Errorf("%w; repair with: %s", err, recovery)
 	}
@@ -70,7 +75,7 @@ func Discover(dbDir, keysPath string) (*Store, error) {
 		snapshotSource: map[string]string{},
 	}
 	for _, src := range sources {
-		s.databases[src.RelPath] = entry{path: src.FullPath, key: keys[src.RelPath]}
+		s.databases[src.RelPath] = entry{path: src.FullPath, key: keysMap[src.RelPath]}
 	}
 	// The account directory holds db_storage directly or one level up.
 	for dir, i := filepath.Dir(root), 0; i < 2; dir, i = filepath.Dir(dir), i+1 {
@@ -82,22 +87,34 @@ func Discover(dbDir, keysPath string) (*Store, error) {
 	return s, nil
 }
 
-func resolveRoot(dbDir string) (string, error) {
+// resolveRoot picks the db_storage to read and returns its keys. An explicit
+// dbDir wins (its keys may be nil when the store has none for it). Otherwise it
+// picks the account whose page 1 the loaded keys verify, so reads follow the
+// account the keys were derived for regardless of which one is signed in; with
+// no keys or no match it falls back to the most recently active account, and the
+// nil keys let Discover report the keys-missing error against that default.
+func resolveRoot(dbDir string, ks *keys.KeyStore) (string, keys.KeyFile, error) {
 	if dbDir != "" {
 		if st, err := os.Stat(dbDir); err == nil && st.IsDir() {
-			return dbDir, nil
+			kf, _ := ks.Resolve(dbDir)
+			return dbDir, kf, nil
 		}
-		return "", fmt.Errorf("Source database directory does not exist: %s", dbDir)
+		return "", nil, fmt.Errorf("Source database directory does not exist: %s", dbDir)
 	}
 	home := os.Getenv("HOME")
 	if home == "" {
-		return "", errors.New("Cannot find home directory for source discovery")
+		return "", nil, errors.New("Cannot find home directory for source discovery")
 	}
-	root := paths.FindDBStorageDir(home)
-	if root == "" {
-		return "", errors.New("Cannot auto-detect the source database directory; use --db-dir")
+	candidates := paths.FindDBStorageDirs(home)
+	if len(candidates) == 0 {
+		return "", nil, errors.New("Cannot auto-detect the source database directory; use --db-dir")
 	}
-	return root, nil
+	for _, root := range candidates {
+		if kf, ok := ks.Resolve(root); ok {
+			return root, kf, nil
+		}
+	}
+	return candidates[0], nil, nil
 }
 
 // AccountUsername is the signed-in account's username from the account
@@ -320,14 +337,8 @@ func ReadPage1(path, label string) ([]byte, error) {
 	return keys.ReadPage1(path, label)
 }
 
-// KeyFile is all_keys.json: relative path -> {"enc_key": hex, ...}.
+// KeyFile is one account's keys: relative path -> {"enc_key": hex, ...}.
 type KeyFile = keys.KeyFile
-
-// LoadKeyFile reads path. It returns nil, nil when the file does not exist,
-// and rejects non-regular files and files readable by group or others.
-func LoadKeyFile(path string) (KeyFile, error) {
-	return keys.LoadKeyFile(path)
-}
 
 func decodeKeys(raw KeyFile) (map[string]*[32]byte, error) {
 	out := make(map[string]*[32]byte, len(raw))
