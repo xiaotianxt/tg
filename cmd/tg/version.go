@@ -1,3 +1,3 @@
 package main
 
-const version = "3.3.0"
+const version = "3.3.1"
