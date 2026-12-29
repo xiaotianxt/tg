@@ -27,6 +27,7 @@ import (
 	"github.com/xiaotianxt/tg/internal/resolve"
 	"github.com/xiaotianxt/tg/internal/store"
 	"github.com/xiaotianxt/tg/internal/tgtime"
+	"github.com/xiaotianxt/tg/internal/transcribe"
 )
 
 // Context is what every tool call reads from.
@@ -39,6 +40,8 @@ type Context struct {
 	// only when Remote is set.
 	Policy config.RemotePolicy
 	Remote bool
+	// Voices transcribes voice messages; it outlives single calls.
+	Voices *transcribe.Service
 }
 
 // tools carries one registry's context into the handlers.
@@ -252,6 +255,15 @@ func (t *tools) readMessages(a args) (rpc.Result, error) {
 		if !t.policy.visible(pg.Username) {
 			return rpc.Result{}, noSession(session)
 		}
+		var untranscribed []transcribe.Target
+		for i := range pg.Messages {
+			if m := &pg.Messages[i]; m.Untranscribed {
+				untranscribed = append(untranscribed, transcribe.Target{
+					Voice: transcribe.Voice{LocalID: m.LocalID, CreateTime: m.CreateTime}, Content: &m.Content,
+				})
+			}
+		}
+		voiceNote := t.Voices.Fill(st, pg.Username, untranscribed, transcribe.Budget)
 		messages := make([]transcriptMessage, len(pg.Messages))
 		for i, m := range pg.Messages {
 			date, minute := tgtime.FormatLocalDateAndMinute(m.CreateTime, t.Env.Loc)
@@ -270,6 +282,9 @@ func (t *tools) readMessages(a args) (rpc.Result, error) {
 				start = max(start, f.At)
 			}
 			fmt.Fprintf(&header, "Readable history starts %s; nothing earlier is available.\n", tgtime.FormatLocal(start, t.Env.Loc))
+		}
+		if voiceNote != "" {
+			header.WriteString(voiceNote + "\n")
 		}
 		header.WriteString("{count} messages in time order. Times are local; an indented line continues the message above it.\n")
 		text, kept := fitTranscript(header.String(), messages, order, t.policy.maxBytes(), offset)

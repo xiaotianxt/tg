@@ -17,13 +17,14 @@ above it.
 | `internal/mcp/...` | `rpc` (JSON-RPC classification, stateless), `tools` (tool registry, arguments, policy, truncation), `httpx` (HTTP routing, host/origin/size/auth checks, audit log), `oauth` (grants, consents, codes, tokens as explicit states with pure transitions taking `now`), `config` (config/owner/state files) |
 | `internal/doctor` | setup diagnosis report |
 | `internal/export` | chat archive writers (txt/csv/json) and the media job pipeline |
+| `internal/transcribe` | speech-to-text for voice messages without client text: server config (`asr.json`), HTTP client, per-message cache (`asr/`), one background worker with a wait budget |
 | `internal/query` | structured query validation, shard/rowid planning, filtering |
 | `internal/render` | all CLI text: sessions, messages, search, members, friends, doctor, query table/NDJSON; terminal escaping in one place |
 | `internal/history` | sessions/unread, read messages, FTS search, members/friends, chat probe; returns typed results, never text |
 | `internal/resolve` | session resolution (exact id, fuzzy name scoring), sender filter, self detection |
 | `internal/contacts` | contact rows, display-name modes, group rosters and nicknames (ext_buffer), friend evidence |
 | `internal/msgdb` | message table naming (`Msg_` + md5), schema probe, Name2Id, shard iteration (chat shards `message_N.db`, official-account shards `biz_message_N.db`), **the single raw-row reader** used by history, query and export |
-| `internal/voice` | native voice payload sniffing and the decoder protocol |
+| `internal/voice` | voice audio lookup by local id **and** time (local ids repeat across message shards), native payload sniffing and the decoder protocol |
 | `internal/media` | media base discovery, export media index, per-id image cache, kvcomm media keys, V2 decrypt, sticker decrypt, ffmpeg conversion |
 | `internal/capture` | the `keys` flow as an explicit state machine; dtrace probe + capture orchestration, with an LLDB fallback (macOS), kernel uprobe + ELF hook locator + process identity (Linux) |
 | `internal/keys` | all_keys.json read/write (atomic, 0600), page-1 HMAC check, PBKDF2 derivation grouped by salt, key_material.bin |

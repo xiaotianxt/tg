@@ -196,7 +196,12 @@ reaches a path. An id that was never downloaded is reported as text; the call
 still succeeds for the others.
 
 Voice is not sent as audio: models take text, and the transcript already shows
-the client's own voice-to-text when it exists. Video and files stay metadata
+the client's own voice-to-text when it exists. Otherwise `read_messages` asks
+the speech-to-text server in `~/.tg/asr.json`, if there is one, and marks the
+result `[机器转写]`. A call waits at most 8 seconds for new transcripts, newest
+messages first; the rest show `[转写中]` and finish in the background, so a chat
+with a large backlog neither blocks nor times out. Transcription happens only
+after the session and lookback policy has passed. Video and files stay metadata
 only.
 
 In remote mode `get_media` requires `remote.allow_media` (default off), obeys

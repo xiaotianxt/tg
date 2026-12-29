@@ -10,10 +10,12 @@ import (
 
 	"github.com/xiaotianxt/tg/internal/contacts"
 	"github.com/xiaotianxt/tg/internal/env"
+	"github.com/xiaotianxt/tg/internal/logx"
 	"github.com/xiaotianxt/tg/internal/msgdb"
 	"github.com/xiaotianxt/tg/internal/resolve"
 	"github.com/xiaotianxt/tg/internal/store"
 	"github.com/xiaotianxt/tg/internal/tgtime"
+	"github.com/xiaotianxt/tg/internal/transcribe"
 )
 
 // Options selects the chat and where its archive goes.
@@ -90,7 +92,7 @@ func Run(st *store.Store, o Options) (Report, error) {
 		Names:       contacts.Names{Book: book, Mode: contacts.PersonalRemark},
 		Loc:         o.Env.Loc,
 	}
-	msgs, err := readMessages(st, chat, o.Jobs)
+	msgs, err := readMessages(o.Env, st, chat, o.Jobs)
 	if err != nil {
 		<-sources
 		return Report{}, err
@@ -133,7 +135,7 @@ func Run(st *store.Store, o Options) (Report, error) {
 }
 
 // readMessages reads and decodes every message of the chat, oldest first.
-func readMessages(st *store.Store, chat resolve.Chat, jobs int) ([]message, error) {
+func readMessages(e env.Env, st *store.Store, chat resolve.Chat, jobs int) ([]message, error) {
 	rows, err := msgdb.ReadSession(st, chat.Session.Username, jobs, msgdb.SessionOptions{
 		ScanOptions: msgdb.ScanOptions{Order: msgdb.Oldest},
 	})
@@ -141,11 +143,13 @@ func readMessages(st *store.Store, chat resolve.Chat, jobs int) ([]message, erro
 		return nil, err
 	}
 	msgs := make([]message, len(rows.Rows))
+	var untranscribed []transcribe.Target
 	for i, row := range rows.Rows {
 		// The archive shows voice messages without their [voice:id] tag;
 		// voice files are named by local id instead.
 		row.HasLocalID = false
 		m := chat.Decode(row, tgtime.Minutes(1))
+		id := transcribe.Voice{LocalID: row.LocalID, CreateTime: row.CreateTime}
 		msgs[i] = message{
 			Time:      tgtime.FormatLocal(row.CreateTime, chat.Loc),
 			Timestamp: row.CreateTime,
@@ -156,6 +160,14 @@ func readMessages(st *store.Store, chat resolve.Chat, jobs int) ([]message, erro
 			rawBody:   row.Body,
 			packed:    row.Packed,
 		}
+		if m.Untranscribed {
+			untranscribed = append(untranscribed, transcribe.Target{Voice: id, Content: &msgs[i].Content})
+		}
+	}
+	voices := transcribe.New(e)
+	defer voices.Close()
+	if note := voices.Fill(st, chat.Session.Username, untranscribed, transcribe.Budget); note != "" {
+		logx.Warnf("%s", note)
 	}
 	return msgs, nil
 }

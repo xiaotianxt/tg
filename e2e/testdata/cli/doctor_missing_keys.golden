@@ -3,6 +3,7 @@ tg doctor
 
 ffmpeg: OK (/opt/e2e/bin/ffmpeg)
 voice decoder: OK (/opt/e2e/bin/voice-decoder)
+speech-to-text: not set up (optional; put {"url": ..., "api_key": ...} for an OpenAI-compatible server in ~/.tg/asr.json, mode 600)
 keys: MISSING (/nonexistent/e2e/keys.json)
 source db dir: OK (<DB_DIR>)
 source numbered message dbs: 2

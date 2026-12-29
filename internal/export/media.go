@@ -399,8 +399,7 @@ func exportSticker(j mediaJob, dir, username string, ffmpeg func() (string, erro
 // voice decoded to WAV when the decoder works, else kept as .voice; other
 // payloads as is. A voice message that cannot be written fails the export.
 func exportVoices(e env.Env, st *store.Store, username, dir string, start int) ([]MediaOutcome, error) {
-	const mediaDB = "message/media_0.db"
-	if !st.Has(mediaDB) {
+	if !st.Has(voice.MediaDB) {
 		logx.Warnf("Voice media database not found; cached voice export skipped")
 		return nil, nil
 	}
@@ -410,7 +409,7 @@ func exportVoices(e env.Env, st *store.Store, username, dir string, start int) (
 	} else {
 		dec = &d
 	}
-	conn, err := st.Open(mediaDB)
+	conn, err := st.Open(voice.MediaDB)
 	if err != nil {
 		return nil, err
 	}

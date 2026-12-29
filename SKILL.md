@@ -207,5 +207,6 @@ Date, datetime, and displayed message times use the current system time zone.
 - No chats or messages found: run `sudo tg keys`, then `tg doctor` and `tg sessions --top 50`.
 - Wrong chat matched: use `tg sessions --top 100` and rerun with the exact `tgid_...` or `...@chatroom`.
 - Missing media: open or download it in Telegram first, then retry `tg media CHAT <id>` or `tg export CHAT`.
+- Voice messages without text need a speech-to-text server in `~/.tg/asr.json` (`tg doctor` shows its state). `[机器转写]` marks machine-made text, which may contain mistakes; `[转写中]` means read again later.
 - Voice export prefers WAV and falls back to native `.voice`; install the Homebrew decoder for playable WAV output.
 - Unknown issue: run `tg doctor` or `tg doctor "联系人或群名"` and follow the result.

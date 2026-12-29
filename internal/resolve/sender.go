@@ -194,6 +194,8 @@ type Message struct {
 	// system messages.
 	Sender   string
 	SenderID string
+	// Untranscribed marks a voice message the client stored no text for.
+	Untranscribed bool
 }
 
 // Decode decodes row and attributes it. The voice id is row.LocalID when
@@ -210,7 +212,7 @@ func (c Chat) Decode(row msgdb.Row, bucket tgtime.Bucket) Message {
 	}
 	m := decode.Decode(decode.Raw{LocalType: row.LocalType, Body: row.Body, Packed: row.Packed, VoiceID: voiceID},
 		decode.Ctx{SessionName: fallback, Bucket: bucket, Loc: c.Loc, ResolveName: c.Names.Sender})
-	out := Message{Type: m.Type, Content: m.Content, Sender: m.DisplayName}
+	out := Message{Type: m.Type, Content: m.Content, Sender: m.DisplayName, Untranscribed: m.Untranscribed}
 	switch {
 	case m.Type.IsSystem():
 	case row.Sender == "" && !c.Session.IsGroup():

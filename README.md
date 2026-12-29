@@ -191,13 +191,23 @@ exported/zhangsan/chat.json
 exported/zhangsan/media/
 ```
 
-本地可用的图片、视频、表情、文件和语音会写入 `media/`。图片和视频按消息里 `[img:<id>]` / 视频占位符中的 id 命名为 `<id>.<ext>`，可以从 `chat.txt` 直接找到对应文件。Telegram 没有缓存或缓存已清理时，只保留消息摘要；tg 不从远端 URL 下载。语音优先写成 WAV，解码器不可用或单条失败时保留 `.voice`。`tggf` 图片和表情转换需要 `ffmpeg`，`brew install` 会一并安装。
+本地可用的图片、视频、表情、文件和语音会写入 `media/`。图片和视频按消息里 `[img:<id>]` / 视频占位符中的 id 命名为 `<id>.<ext>`，可以从 `chat.txt` 直接找到对应文件。Telegram 没有缓存或缓存已清理时，只保留消息摘要；tg 不从远端 URL 下载。语音优先写成 WAV，解码器不可用或单条失败时保留 `.voice`；`chat.txt` 等文本里的语音按“语音转文字”补上文字。`tggf` 图片和表情转换需要 `ffmpeg`，`brew install` 会一并安装。
 
 ## MCP 服务
 
 `tg mcp` 把只读命令暴露成 MCP 工具：`list_sessions`、`list_unread`、`read_messages`、`search_messages`、`query_messages`、`list_members`、`diagnose`。`read_messages` 返回按天分组的纯文本记录（`HH:MM 发送者: 内容`），不带逐条 JSON 字段，读整天的群聊也不会把上下文浪费在元数据上；头部给出“显示名 = 账号 id”的发言人对照表，以及本机历史的起始时间。`read_messages` 和 `query_messages` 都接受 `sender` 参数，`query_messages` 每条结果带 `sender_id`。
 
-图片显示为 `[img:<id>]`；`get_media` 按 id 返回本机已缓存的图片（默认标准尺寸，`size: "original"` 取原图，视频返回封面），一次最多 10 张。语音不发送音频，转写文本已在消息里。
+图片显示为 `[img:<id>]`；`get_media` 按 id 返回本机已缓存的图片（默认标准尺寸，`size: "original"` 取原图，视频返回封面），一次最多 10 张。语音不发送音频，消息里直接给出文字（见下方“语音转文字”）。
+
+### 语音转文字
+
+Telegram 里转过文字的语音直接显示原文字。没转过的，tg 可以把本机缓存的音频交给你自己的语音识别服务，结果标为 `[机器转写]`。这是可选功能，在 `~/.tg/asr.json`（权限 600）里填一个兼容 OpenAI `/v1/audio/transcriptions` 的地址：
+
+```json
+{"url": "http://127.0.0.1:8000", "api_key": "...", "language": "zh"}
+```
+
+`model` 和 `language` 可省略。每条语音只识别一次，结果存在 `~/.tg/asr/`。单次读取最多等 8 秒，没做完的显示 `[转写中]`：MCP 服务会在后台继续，命令行再运行一次即可接着做。音频只发往这个地址，不经系统代理；填之前请确认该服务不会留存或上传音频。`tg doctor` 会检查服务是否可用。`search` 和 `--contains` 不搜索机器转写的文字。
 
 本机客户端（Claude Desktop、Claude Code、Codex、Cursor）用 stdio，不联网也不需要认证：
 
@@ -341,6 +351,7 @@ make build
 - `internal/msgdb` / `internal/history` / `internal/query`：消息读取、会话、FTS 和结构化查询。
 - `internal/capture`：缓存派生或平台登录捕获。
 - `internal/export` / `internal/media` / `internal/voice`：聊天和媒体归档。
+- `internal/transcribe`：语音转文字和结果缓存。
 
 包结构、依赖方向和测试策略见 [docs/go-architecture.md](docs/go-architecture.md)。
 

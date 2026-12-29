@@ -16,6 +16,7 @@ import (
 	"github.com/xiaotianxt/tg/internal/dict"
 	"github.com/xiaotianxt/tg/internal/env"
 	"github.com/xiaotianxt/tg/internal/sqlcipher"
+	"github.com/xiaotianxt/tg/internal/store"
 )
 
 // Format is what a voice payload's leading bytes say it is.
@@ -100,6 +101,43 @@ func LoadRows(conn *sqlcipher.Conn, username string) ([]Row, error) {
 		return nil, fmt.Errorf("read voice rows: %w", err)
 	}
 	return rows, nil
+}
+
+// MediaDB is the source database that holds voice audio.
+const MediaDB = "message/media_0.db"
+
+// ID identifies a voice message within its chat. LocalID alone does not:
+// each message shard numbers its rows from 1.
+type ID struct{ LocalID, CreateTime int64 }
+
+// LoadAudio returns the audio the client has kept for the given messages of
+// username. Messages without audio are absent from the map.
+func LoadAudio(st *store.Store, username string, ids []ID) (map[ID][]byte, error) {
+	out := map[ID][]byte{}
+	if !st.Has(MediaDB) {
+		return out, nil
+	}
+	conn, err := st.Open(MediaDB)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	want := make(map[ID]bool, len(ids))
+	for _, id := range ids {
+		want[id] = true
+	}
+	err = conn.Query(`SELECT local_id, create_time, voice_data FROM VoiceInfo
+		WHERE chat_name_id = (SELECT rowid FROM Name2Id WHERE user_name = ?1)`, []any{username}, func(row *sqlcipher.Stmt) error {
+		id := ID{row.ColumnInt64(0), row.ColumnInt64(1)}
+		if want[id] {
+			out[id] = row.ColumnBlob(2)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read voice audio: %w", err)
+	}
+	return out, nil
 }
 
 // SampleRate is the rate WAV output is decoded at.

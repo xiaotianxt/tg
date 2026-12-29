@@ -541,7 +541,16 @@ func fillShard1(d *db) {
 	insertMessages(d, ids, alice, aliceDayTwo())
 	insertMessages(d, ids, bob, bobChat())
 	insertMessages(d, ids, team, teamRecent())
-	insertMessages(d, ids, alicia, aliciaTransfer())
+	insertMessages(d, ids, alicia, append(aliciaVoices(), aliciaTransfer()...))
+}
+
+// aliciaVoices have no text from the client: the audio of the first is kept
+// locally, the second's is gone.
+func aliciaVoices() []msg {
+	return []msg{
+		{3, 34, ts("2024-03-01 08:50:00"), alicia, `<msg><voicemsg endflag="1" voicelength="3000"/></msg>`, nil, nil},
+		{4, 34, ts("2024-03-01 08:52:00"), alicia, `<msg><voicemsg endflag="1" voicelength="5000"/></msg>`, nil, nil},
+	}
 }
 
 // aliciaTransfer is one transfer's life: she sends it (paysubtype 8, the
@@ -624,6 +633,12 @@ func fillVoices(d *db) {
 		ts("2024-06-01 09:05:00"), voiceLocal, nativeVoice("native-voice-frames"))
 	d.exec(`INSERT INTO VoiceInfo(chat_name_id, create_time, local_id, svr_id, voice_data) VALUES (2, ?, ?, 2099, ?)`,
 		ts("2024-06-01 09:06:30"), amrLocal, []byte("#!AMR\namr-frames"))
+	// Another message with local id 3: ids repeat across message shards.
+	d.exec(`INSERT INTO Name2Id(rowid, user_name) VALUES (3, ?)`, alicia)
+	d.exec(`INSERT INTO VoiceInfo(chat_name_id, create_time, local_id, svr_id, voice_data) VALUES (3, ?, 3, 3001, ?)`,
+		ts("2024-02-01 08:00:00"), nativeVoice("other-message"))
+	d.exec(`INSERT INTO VoiceInfo(chat_name_id, create_time, local_id, svr_id, voice_data) VALUES (3, ?, 3, 3002, ?)`,
+		ts("2024-03-01 08:50:00"), nativeVoice("right-message"))
 }
 
 func fillResources(d *db) {

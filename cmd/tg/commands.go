@@ -18,6 +18,7 @@ import (
 	"github.com/xiaotianxt/tg/internal/resolve"
 	"github.com/xiaotianxt/tg/internal/store"
 	"github.com/xiaotianxt/tg/internal/tgtime"
+	"github.com/xiaotianxt/tg/internal/transcribe"
 )
 
 // sourceFlags are the flags every data command takes.
@@ -299,6 +300,19 @@ func messagesCmd(e env.Env) *cobra.Command {
 		})
 		if err != nil {
 			return err
+		}
+		voices := transcribe.New(e)
+		defer voices.Close()
+		var untranscribed []transcribe.Target
+		for i := range page.Messages {
+			if m := &page.Messages[i]; m.Untranscribed {
+				untranscribed = append(untranscribed, transcribe.Target{
+					Voice: transcribe.Voice{LocalID: m.LocalID, CreateTime: m.CreateTime}, Content: &m.Content,
+				})
+			}
+		}
+		if note := voices.Fill(st, page.Username, untranscribed, transcribe.Budget); note != "" {
+			fmt.Fprintln(os.Stderr, note)
 		}
 		return render.Messages(os.Stdout, page, render.MessagesView{
 			SessionQuery: args[0], Search: search, Sender: sender, Order: order, Offset: int(offset),

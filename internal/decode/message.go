@@ -112,6 +112,8 @@ type Message struct {
 	Type        Type
 	Content     string // human-readable text
 	DisplayName string // sender display name; `系统` for system messages
+	// Untranscribed marks a voice message the client stored no text for.
+	Untranscribed bool
 }
 
 // Decode renders a raw message.
@@ -131,11 +133,16 @@ func Decode(r Raw, ctx Ctx) Message {
 
 	if t.isMedia() {
 		sender, clean := ParseSenderPrefix(r.Body)
-		return Message{
+		m := Message{
 			Type:        t,
 			Content:     sanitizeDecoded(decodeMediaContent(t, clean, r.Packed, r.VoiceID)),
 			DisplayName: displayName(sender, ctx),
 		}
+		if t == TypeVoice {
+			_, hasText := extractAudioText(r.Packed)
+			m.Untranscribed = !hasText
+		}
+		return m
 	}
 
 	if r.Body == "" && t != TypeText {

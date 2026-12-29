@@ -13,13 +13,15 @@ import (
 	"github.com/xiaotianxt/tg/internal/mcp/rpc"
 	"github.com/xiaotianxt/tg/internal/mcp/tools"
 	"github.com/xiaotianxt/tg/internal/tgtime"
+	"github.com/xiaotianxt/tg/internal/transcribe"
 )
 
-// mcpRegistry builds the tool registry over the source flags.
-func mcpRegistry(e env.Env, src *sourceFlags) mcp.BuildRegistry {
+// mcpRegistry builds the tool registry over the source flags. voices outlives
+// the registry; the caller closes it.
+func mcpRegistry(e env.Env, src *sourceFlags, voices *transcribe.Service) mcp.BuildRegistry {
 	return func(policy config.RemotePolicy, remote bool) (*rpc.Registry, error) {
 		return tools.NewRegistry(tools.Context{
-			Env: e, DBDir: src.dbDir, Keys: src.keys, Jobs: int(src.jobs), Policy: policy, Remote: remote,
+			Env: e, DBDir: src.dbDir, Keys: src.keys, Jobs: int(src.jobs), Policy: policy, Remote: remote, Voices: voices,
 		})
 	}
 }
@@ -31,7 +33,9 @@ func signalContext() (context.Context, context.CancelFunc) {
 func runMCPStdio(e env.Env, src *sourceFlags, remotePolicy bool) error {
 	ctx, stop := signalContext()
 	defer stop()
-	return mcp.Stdio(ctx, e, mcp.StdioOptions{RemotePolicy: remotePolicy, Version: version, Build: mcpRegistry(e, src)}, os.Stdin, os.Stdout)
+	voices := transcribe.New(e)
+	defer voices.Close()
+	return mcp.Stdio(ctx, e, mcp.StdioOptions{RemotePolicy: remotePolicy, Version: version, Build: mcpRegistry(e, src, voices)}, os.Stdin, os.Stdout)
 }
 
 // runMCPInit converts the already syntax-checked address flags.
@@ -57,6 +61,8 @@ func runMCPInit(e env.Env, publicURL string, listen, trustedProxy *addrValue, re
 func runMCPServe(e env.Env, src *sourceFlags) error {
 	ctx, stop := signalContext()
 	defer stop()
+	voices := transcribe.New(e)
+	defer voices.Close()
 	probe := func() error {
 		st, err := src.open()
 		if err != nil {
@@ -64,7 +70,7 @@ func runMCPServe(e env.Env, src *sourceFlags) error {
 		}
 		return st.Close()
 	}
-	return mcp.Serve(ctx, e, mcp.ServeOptions{Version: version, Build: mcpRegistry(e, src), Probe: probe})
+	return mcp.Serve(ctx, e, mcp.ServeOptions{Version: version, Build: mcpRegistry(e, src, voices), Probe: probe})
 }
 
 func runMCPAudit(e env.Env, since string) error {

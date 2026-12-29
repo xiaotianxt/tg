@@ -19,6 +19,11 @@
         "status": "ok"
       },
       {
+        "check": "speech-to-text",
+        "detail": "not set up (optional; put {\"url\": ..., \"api_key\": ...} for an OpenAI-compatible server in ~/.tg/asr.json, mode 600)",
+        "status": null
+      },
+      {
         "check": "keys",
         "detail": "8 keys in <KEYS>",
         "status": "ok"

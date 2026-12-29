@@ -6,6 +6,7 @@
 package doctor
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -21,6 +22,7 @@ import (
 	"github.com/xiaotianxt/tg/internal/render"
 	"github.com/xiaotianxt/tg/internal/resolve"
 	"github.com/xiaotianxt/tg/internal/store"
+	"github.com/xiaotianxt/tg/internal/transcribe"
 	"github.com/xiaotianxt/tg/internal/voice"
 )
 
@@ -42,6 +44,7 @@ func Run(e env.Env, o Options) render.DoctorReport {
 	r.tool("ffmpeg", ffmpeg, err)
 	decoder, err := voice.ResolveDecoder(e)
 	r.tool("voice decoder", decoder.Path, err)
+	r.speechToText(e)
 	ks, ksErr := keys.LoadKeyStore(o.KeysPath)
 	root := selectSource(e, o.DBDir, ks)
 	var kf keys.KeyFile
@@ -105,6 +108,30 @@ func (r *report) tool(label, path string, err error) {
 		return
 	}
 	r.status(label, render.StatusOK, path)
+}
+
+// speechToText reports the optional server that transcribes voice messages.
+func (r *report) speechToText(e env.Env) {
+	const label = "speech-to-text"
+	cfg, found, err := transcribe.LoadConfig(e)
+	switch {
+	case err != nil:
+		r.status(label, render.StatusError, err.Error())
+		return
+	case !found:
+		r.fact(label, `not set up (optional; put {"url": ..., "api_key": ...} for an OpenAI-compatible server in ~/.tg/asr.json, mode 600)`)
+		return
+	}
+	if err := cfg.Check(context.Background()); err != nil {
+		r.status(label, render.StatusError, err.Error())
+		return
+	}
+	cached, err := transcribe.CachedCount(e)
+	if err != nil {
+		r.status(label, render.StatusError, err.Error())
+		return
+	}
+	r.status(label, render.StatusOK, fmt.Sprintf("%s, %d voice messages transcribed", cfg.URL, cached))
 }
 
 // keys reports the keys line for the whole file: how many usable keys it holds

@@ -53,6 +53,8 @@ type ChatMessage struct {
 	// SenderID is the account username; empty for system messages.
 	SenderID string
 	Content  string
+	// Untranscribed marks a voice message the client stored no text for.
+	Untranscribed bool
 }
 
 // chatNames is the contact-side data of a message page.
@@ -174,7 +176,7 @@ func ReadMessages(st *store.Store, o ReadOptions) (MessagePage, error) {
 		m := chat.Decode(r, o.Bucket)
 		page.Messages = append(page.Messages, ChatMessage{
 			LocalID: r.LocalID, HasLocalID: r.HasLocalID, LocalType: r.LocalType, CreateTime: r.CreateTime,
-			Sender: m.Sender, SenderID: m.SenderID, Content: m.Content,
+			Sender: m.Sender, SenderID: m.SenderID, Content: m.Content, Untranscribed: m.Untranscribed,
 		})
 	}
 	return page, nil
