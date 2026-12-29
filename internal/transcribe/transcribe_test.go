@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -71,12 +72,13 @@ func TestSameLocalIDDifferentTime(t *testing.T) {
 // and is not sent twice.
 func TestBudgetLeavesRestToBackground(t *testing.T) {
 	release := make(chan struct{})
-	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if requests.Add(1) > 1 {
+		answer := httptest.NewRecorder()
+		heard(answer, r)
+		if strings.Contains(answer.Body.String(), "old") {
 			<-release
 		}
-		heard(w, r)
+		_, _ = w.Write(answer.Body.Bytes())
 	}))
 	defer srv.Close()
 	old, recent := Voice{LocalID: 1, CreateTime: 1}, Voice{LocalID: 2, CreateTime: 2}
@@ -94,33 +96,40 @@ func TestBudgetLeavesRestToBackground(t *testing.T) {
 	}
 }
 
-// An unusable server is asked once, not once per queued message, and is
-// tried again on the next read. Audio the server cannot handle is not.
+// An unusable server is asked at most once per worker, not once per queued
+// message, and is tried again on the next read. Audio the server cannot handle is not.
 func TestFailures(t *testing.T) {
 	status := http.StatusUnauthorized
-	requests := 0
+	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests++
+		requests.Add(1)
 		w.WriteHeader(status)
 	}))
 	defer srv.Close()
-	a, b := Voice{LocalID: 1, CreateTime: 1}, Voice{LocalID: 2, CreateTime: 2}
-	audio := map[Voice][]byte{a: amr("a"), b: amr("b")}
+	const messages = 20
+	var voices []Voice
+	audio := map[Voice][]byte{}
+	for i := range int64(messages) {
+		v := Voice{LocalID: i, CreateTime: i}
+		voices = append(voices, v)
+		audio[v] = amr("a")
+	}
 	s := testService(t)
-	for _, c := range []struct{ status, reads, requests int }{
-		{http.StatusUnauthorized, 2, 2},
-		{http.StatusInternalServerError, 2, 2},
+	for _, c := range []struct{ status, reads, min, max int }{
+		{http.StatusUnauthorized, 2, 2, 2 * parallel},
+		{http.StatusInternalServerError, 2, messages, messages},
 	} {
-		status, requests = c.status, 0
+		status = c.status
+		requests.Store(0)
 		for range c.reads {
-			for i, r := range complete(s, Config{URL: srv.URL}, []Voice{a, b}, audio, time.Minute) {
+			for i, r := range complete(s, Config{URL: srv.URL}, voices, audio, time.Minute) {
 				if r.Status != Failed || r.Reason == "" {
 					t.Errorf("HTTP %d, voice %d: %+v", c.status, i, r)
 				}
 			}
 		}
-		if requests != c.requests {
-			t.Errorf("HTTP %d: %d requests, want %d", c.status, requests, c.requests)
+		if n := int(requests.Load()); n < c.min || n > c.max {
+			t.Errorf("HTTP %d: %d requests, want %d to %d", c.status, n, c.min, c.max)
 		}
 	}
 }

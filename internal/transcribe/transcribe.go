@@ -25,6 +25,11 @@ const Budget = 8 * time.Second
 // retryAfter is how long a message whose audio failed is left alone.
 const retryAfter = 10 * time.Minute
 
+// parallel is how many messages are decoded and sent at once. A server that
+// transcribes one at a time then has the next one waiting instead of idling
+// while it is decoded and uploaded.
+const parallel = 2
+
 // Voice identifies a voice message within its chat. Local ids repeat across
 // message shards, so the time is part of the identity.
 type Voice = voice.ID
@@ -118,7 +123,7 @@ func note(results []Result) string {
 	return ""
 }
 
-// Service transcribes one message at a time in the background. Close it
+// Service transcribes a few messages at a time in the background. Close it
 // before the process exits.
 type Service struct {
 	env    env.Env
@@ -128,7 +133,7 @@ type Service struct {
 	worker sync.WaitGroup
 
 	mu      sync.Mutex
-	running bool
+	running int // workers in run
 	queue   []*job
 	// jobs holds queued and running jobs by cache key.
 	jobs   map[string]*job
@@ -159,8 +164,8 @@ func New(e env.Env) *Service {
 	return &Service{env: e, cache: cacheOf(e), ctx: ctx, cancel: cancel, jobs: map[string]*job{}, failed: map[string]failure{}}
 }
 
-// Close drops queued work and waits for the current message to stop, so its
-// temporary audio is removed.
+// Close drops queued work and waits for the current messages to stop, so
+// their temporary audio is removed.
 func (s *Service) Close() {
 	s.mu.Lock()
 	s.cancel()
@@ -264,8 +269,11 @@ func (s *Service) enqueue(cfg Config, voices []Voice, keys []string, audio map[V
 	} else {
 		s.queue = append(added, s.queue...)
 	}
-	if !s.running && len(s.queue) > 0 && s.ctx.Err() == nil {
-		s.running = true
+	for range min(parallel-s.running, len(s.queue)) {
+		if s.ctx.Err() != nil {
+			break
+		}
+		s.running++
 		s.worker.Go(s.run)
 	}
 	return waiting
@@ -282,7 +290,7 @@ func (s *Service) run() {
 	for {
 		s.mu.Lock()
 		if len(s.queue) == 0 {
-			s.running = false
+			s.running--
 			s.mu.Unlock()
 			return
 		}
