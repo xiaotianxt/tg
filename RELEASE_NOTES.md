@@ -1,20 +1,22 @@
-## macOS key capture is now one command
+## Voice messages now show their text
 
-Setting up key capture on macOS used to be a manual sequence: quit the client,
-ad-hoc re-sign the app, reopen it, then run a long `keys` command. `tg keys
-login` now does all of that itself.
+Voice messages that were never converted to text in the client used to appear
+only as a placeholder. tg can now send their locally cached audio to a
+speech-to-text server you run, and show the result in `tg messages`, `tg export`
+and the MCP `read_messages` tool.
 
-- `tg keys login` locates the app bundle, ad-hoc re-signs it only when it is not
-  already signed that way, and — when that re-sign applies to a running client —
-  stops it and relaunches it as the invoking user so dtrace can attach. A client
-  that is already prepared is left in place and attached to directly.
-- The only manual step left is the log-out/log-in that triggers the key
-  derivation; the command waits for it with the probe attached.
-- The method can be given as an argument: `tg keys login`, `tg keys auto`,
-  `tg keys lldb-login`. `--method` still works. `--timeout` is no longer needed
-  for login — it already defaults to 180 seconds.
-- The LLDB fallback (`tg keys lldb-login`) is unchanged: it does not
-  auto-restart the app, so re-sign and reopen it yourself first.
+- Optional: put the address of a server that offers the OpenAI-compatible
+  `/v1/audio/transcriptions` endpoint in `~/.tg/asr.json` (mode 600). The README
+  section "语音转文字" has an example. `tg doctor` checks the server.
+- Machine-made text is marked `[机器转写]`. Text the client already stored is
+  shown as before, without a mark.
+- Each message is transcribed once and kept in `~/.tg/asr/`.
+- A read waits at most 8 seconds for new text, newest messages first. The rest
+  shows `[转写中]`; the MCP server continues in the background, and the command
+  line continues on the next run.
+- When a message has no cached audio, or transcription fails, the reason is
+  shown next to the placeholder.
+- Audio goes only to the address you configure. Choose a server that does not
+  keep or forward it.
 
-Linux is unchanged: `tg keys login` captures through a kernel uprobe against the
-already-running client.
+`tg search` and `--contains` do not search machine-made text yet.
