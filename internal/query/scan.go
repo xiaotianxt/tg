@@ -18,6 +18,7 @@ import (
 	"github.com/xiaotianxt/tg/internal/sqlcipher"
 	"github.com/xiaotianxt/tg/internal/store"
 	"github.com/xiaotianxt/tg/internal/tgtime"
+	"github.com/xiaotianxt/tg/internal/transcribe"
 )
 
 // Stream validates o, finds every matching message across the message
@@ -367,19 +368,31 @@ type candidate struct {
 	key        msgdb.OrderKey
 }
 
-// decodeRow decodes a full row of the table into an output row.
-func (tp *tablePlan) decodeRow(r msgdb.Row) Row {
+// decodeRow decodes a full row of the table into an output row. keep is
+// whether it passes the text filters, which do not see the mark on
+// machine-made text.
+func (tp *tablePlan) decodeRow(r msgdb.Row, o Options) (row Row, keep bool) {
 	if !tp.table.Schema.HasLocalID {
 		// Old tables without local_id use the rowid as the message id.
 		r.LocalID, r.HasLocalID = r.RowID, true
 	}
 	m := tp.chat.Decode(r, tgtime.Minutes(1))
+	body, marked := m.Content, m.Content
+	if m.Untranscribed {
+		id := transcribe.Voice{LocalID: r.LocalID, CreateTime: r.CreateTime}
+		if text, ok := o.Transcripts.Text(tp.chat.Session.Username, id); ok {
+			m.VoiceText = text
+			body += " " + text
+			marked = transcribe.Result{Status: transcribe.Done, Text: text}.Annotate(m.Content)
+		}
+	}
+	keep = o.bodyMatches(body) && (o.VoiceSays == "" || msgdb.LikeMatch(m.VoiceText, o.VoiceSays))
 	return Row{
 		Session: tp.chat.DisplayName, SessionID: tp.chat.Session.Username,
 		Sender: m.Sender, SenderID: m.SenderID,
 		LocalType: r.LocalType, CreateTime: r.CreateTime,
-		Body: m.Content, RawBody: r.Body,
-	}
+		Body: marked, RawBody: r.Body,
+	}, keep
 }
 
 // fetchChunk is how many consecutive output rows one reader reads back at a
@@ -478,7 +491,7 @@ func (r *rowReader) read(cands []candidate) ([]Row, error) {
 		if err != nil {
 			return nil, err
 		}
-		rows[i] = c.plan.decodeRow(row)
+		rows[i], _ = c.plan.decodeRow(row, r.s.o)
 	}
 	return rows, nil
 }
@@ -765,8 +778,10 @@ func (s *scan) readPart(conn *sqlcipher.Conn, plan *shardPlan, tp *tablePlan, pa
 		if !so.KeysOnly && len(o.Has) > 0 && !hasMedia(r, o.Has) {
 			return nil
 		}
-		if o.filtersBody() && !o.bodyMatches(tp.decodeRow(r).Body) {
-			return nil
+		if o.filtersBody() {
+			if _, keep := tp.decodeRow(r, o); !keep {
+				return nil
+			}
 		}
 		rows = append(rows, candidate{plan: tp, createTime: r.CreateTime, key: r.Key})
 		return nil

@@ -77,14 +77,14 @@ var definitions = []definition{
 			"offset":   offsetProp(offsetHint + " Counted from the end of the range for order=newest and from the start for order=oldest."),
 			"since":    str("Inclusive start; " + timeHint),
 			"until":    str("Exclusive end; " + timeHint),
-			"contains": str("Only messages whose text contains this substring"),
+			"contains": str("Only messages whose text, including what a voice message says, contains this substring"),
 			"sender":   str(senderHint),
 		},
 		required: []string{"session"},
 	},
 	{
 		name: "search_messages", title: "Search messages",
-		description: dict.RenderAppNames("Use this when answering needs what people previously said or discussed about a topic, across private and group Telegram chats, including indirect questions that never mention Telegram or chat history (why someone decided something, who talked about a subject, what was said about a plan). Fast keyword search on the client's own index, over the full history unless `since` is given; it can miss some card and notice text and never covers official accounts (articles, payment receipts), so use query_messages (with include_official for official accounts) when completeness matters. Returns every match, newest first. Only if the matches exceed the result size cap is the result trimmed, with `truncated: true` and `next_offset`; then repeat the same call with offset=next_offset."),
+		description: dict.RenderAppNames("Use this when answering needs what people previously said or discussed about a topic, across private and group Telegram chats, including indirect questions that never mention Telegram or chat history (why someone decided something, who talked about a subject, what was said about a plan). Fast keyword search on the client's own index, over the full history unless `since` is given, including the text of voice messages; `voice_note` says how many voice messages have no text yet and were not covered. It can miss some card and notice text and never covers official accounts (articles, payment receipts), so use query_messages (with include_official for official accounts) when completeness matters. Returns every match, newest first. Only if the matches exceed the result size cap is the result trimmed, with `truncated: true` and `next_offset`; then repeat the same call with offset=next_offset."),
 		properties: map[string]any{
 			"query":  map[string]any{"type": "string", "minLength": 1},
 			"since":  str(timeHint),
@@ -94,7 +94,7 @@ var definitions = []definition{
 	},
 	{
 		name: "query_messages", title: "Filter messages",
-		description: "Use this for exhaustive or precise lookups: everything one person said (`sender`), messages with a media type, keyword combinations with exclusions, or counting messages in a period. Structured message filter across all chats or one chat: keywords to include/exclude, media type, sender, and a time range. Official-account messages (subscription articles, and service notices such as payment receipts) are searched only with include_official or when session names that account. Each message carries `sender` (the account owner is 我) and its stable `sender_id`. Slower than search_messages but exhaustive. Covers the full history unless `since` is given; with no session, give at least one filter or `since`. Returns every match. Only if the matches exceed the result size cap is the result trimmed, with `truncated: true` and `next_offset`; then repeat the same call with offset=next_offset. To read every message of one chat in a period, use read_messages instead.",
+		description: "Use this for exhaustive or precise lookups: everything one person said (`sender`), messages with a media type, keyword combinations with exclusions, or counting messages in a period. Structured message filter across all chats or one chat: keywords to include/exclude, media type, sender, and a time range. Official-account messages (subscription articles, and service notices such as payment receipts) are searched only with include_official or when session names that account. Each message carries `sender` (the account owner is 我) and its stable `sender_id`. Slower than search_messages but exhaustive. Covers the full history unless `since` is given; with no session, give at least one filter or `since`. Returns every match. Only if the matches exceed the result size cap is the result trimmed, with `truncated: true` and `next_offset`; then repeat the same call with offset=next_offset. Voice messages are matched by their text; `voice_note` says how many have no text yet and were not covered. To read every message of one chat in a period, use read_messages instead.",
 		properties: map[string]any{
 			"session": str("Optional chat id or display name"),
 			"include_official": map[string]any{"type": "boolean", "default": false,

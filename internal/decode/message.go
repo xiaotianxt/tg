@@ -114,6 +114,8 @@ type Message struct {
 	DisplayName string // sender display name; `系统` for system messages
 	// Untranscribed marks a voice message the client stored no text for.
 	Untranscribed bool
+	// VoiceText is the client's own text of a voice message.
+	VoiceText string
 }
 
 // Decode renders a raw message.
@@ -139,8 +141,8 @@ func Decode(r Raw, ctx Ctx) Message {
 			DisplayName: displayName(sender, ctx),
 		}
 		if t == TypeVoice {
-			_, hasText := extractAudioText(r.Packed)
-			m.Untranscribed = !hasText
+			text, hasText := extractAudioText(r.Packed)
+			m.VoiceText, m.Untranscribed = sanitizeDecoded(text), !hasText
 		}
 		return m
 	}

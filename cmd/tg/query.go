@@ -7,6 +7,7 @@ import (
 	"github.com/xiaotianxt/tg/internal/env"
 	"github.com/xiaotianxt/tg/internal/msgdb"
 	"github.com/xiaotianxt/tg/internal/query"
+	"github.com/xiaotianxt/tg/internal/transcribe"
 )
 
 // queryFlags are the parsed `tg query` flags.
@@ -68,6 +69,10 @@ func runQuery(e env.Env, src *sourceFlags, f queryFlags) error {
 		return err
 	}
 	defer st.Close()
+	o.Transcripts = transcribe.Stored(e, st)
+	if len(o.Contains) > 0 || len(o.Not) > 0 {
+		noteMissingVoices(e, st)
+	}
 	rw := out.NewRowWriter(os.Stdout)
 	if err := query.Stream(st, o, rw.Write); err != nil {
 		// Rows already printed stay valid output; flush them before the error.

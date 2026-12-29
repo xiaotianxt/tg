@@ -6,12 +6,15 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/xiaotianxt/tg/internal/contacts"
 	"github.com/xiaotianxt/tg/internal/msgdb"
 	"github.com/xiaotianxt/tg/internal/par"
+	"github.com/xiaotianxt/tg/internal/query"
 	"github.com/xiaotianxt/tg/internal/sqlcipher"
 	"github.com/xiaotianxt/tg/internal/store"
+	"github.com/xiaotianxt/tg/internal/transcribe"
 )
 
 // FTSDB is the upstream full-text index's path in the store.
@@ -27,6 +30,9 @@ type SearchOptions struct {
 	Since msgdb.Bound
 	Mode  contacts.NameMode
 	Jobs  int
+	// Transcripts supplies text for voice messages the client has none for.
+	Transcripts *transcribe.Transcripts
+	Loc         *time.Location
 }
 
 // SearchHit is one matching message.
@@ -108,24 +114,41 @@ type ftsRow struct {
 	content, session      string
 }
 
-// Search searches the upstream FTS index across all sessions.
+// Search searches the upstream FTS index across all sessions, and the text
+// of voice messages, which that index leaves out.
 func Search(st *store.Store, o SearchOptions) (SearchResults, error) {
 	// Contacts and the index are separate databases; read them together.
-	// Contact errors still take precedence.
+	// Contact errors, then index errors, take precedence.
+	type voiceResult struct {
+		rows []ftsRow
+		err  error
+	}
 	var book contacts.Book
-	done := make(chan error, 1)
+	var bookErr error
+	done := make(chan voiceResult, 1)
 	go func() {
-		var err error
-		book, err = contacts.LoadAll(st)
-		done <- err
+		if book, bookErr = contacts.LoadAll(st); bookErr != nil {
+			done <- voiceResult{}
+			return
+		}
+		// The voice scan reads contacts too, so it starts only now: two
+		// connections opening the same new snapshot at once can find it
+		// locked while SQLite recovers its WAL.
+		rows, err := searchVoices(st, o)
+		done <- voiceResult{rows, err}
 	}()
 	rows, ftsErr := searchFTS(st, o)
-	if err := <-done; err != nil {
-		return SearchResults{}, err
+	voices := <-done
+	if bookErr != nil {
+		return SearchResults{}, bookErr
 	}
 	if ftsErr != nil {
 		return SearchResults{}, ftsErr
 	}
+	if voices.err != nil {
+		return SearchResults{}, voices.err
+	}
+	rows = append(rows, voices.rows...)
 
 	slices.SortStableFunc(rows, func(a, b ftsRow) int { return cmp.Compare(b.createTime, a.createTime) })
 	var res SearchResults
@@ -141,6 +164,26 @@ func Search(st *store.Store, o SearchOptions) (SearchResults, error) {
 		})
 	}
 	return res, nil
+}
+
+func searchVoices(st *store.Store, o SearchOptions) ([]ftsRow, error) {
+	q := query.Options{
+		Has: []query.Media{query.Voice}, VoiceSays: o.Query, Transcripts: o.Transcripts,
+		Since: o.Since, Mode: o.Mode, Jobs: o.Jobs, Loc: o.Loc,
+	}
+	if o.Limited {
+		// One extra row tells whether more hits exist.
+		q.Limit, q.Limited = o.Limit+1, true
+	}
+	found, err := query.Run(st, q)
+	if err != nil {
+		return nil, fmt.Errorf("Search voice messages: %w", err)
+	}
+	rows := make([]ftsRow, len(found))
+	for i, r := range found {
+		rows[i] = ftsRow{localType: r.LocalType, createTime: r.CreateTime, content: r.Body, session: r.SessionID}
+	}
+	return rows, nil
 }
 
 func sessionDisplay(book contacts.Book, session string, mode contacts.NameMode) string {

@@ -17,7 +17,7 @@ above it.
 | `internal/mcp/...` | `rpc` (JSON-RPC classification, stateless), `tools` (tool registry, arguments, policy, truncation), `httpx` (HTTP routing, host/origin/size/auth checks, audit log), `oauth` (grants, consents, codes, tokens as explicit states with pure transitions taking `now`), `config` (config/owner/state files) |
 | `internal/doctor` | setup diagnosis report |
 | `internal/export` | chat archive writers (txt/csv/json) and the media job pipeline |
-| `internal/transcribe` | speech-to-text for voice messages without client text: server config (`asr.json`), HTTP client, per-message cache (`asr/`), one background worker with a wait budget |
+| `internal/transcribe` | speech-to-text for voice messages without client text: server config (`asr.json`), HTTP client, per-message cache (`asr/`), one background worker with a wait budget, stored-transcript lookup and backfill for searches |
 | `internal/query` | structured query validation, shard/rowid planning, filtering |
 | `internal/render` | all CLI text: sessions, messages, search, members, friends, doctor, query table/NDJSON; terminal escaping in one place |
 | `internal/history` | sessions/unread, read messages, FTS search, members/friends, chat probe; returns typed results, never text |

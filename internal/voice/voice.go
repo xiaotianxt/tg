@@ -110,6 +110,35 @@ const MediaDB = "message/media_0.db"
 // each message shard numbers its rows from 1.
 type ID struct{ LocalID, CreateTime int64 }
 
+// Stored is a voice message whose audio the client has kept.
+type Stored struct {
+	Chat string
+	ID   ID
+}
+
+// ListStored lists every kept voice message, newest first.
+func ListStored(st *store.Store) ([]Stored, error) {
+	if !st.Has(MediaDB) {
+		return nil, nil
+	}
+	conn, err := st.Open(MediaDB)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	var out []Stored
+	err = conn.Query(`SELECT n.user_name, v.local_id, v.create_time FROM VoiceInfo v
+		JOIN Name2Id n ON n.rowid = v.chat_name_id
+		WHERE length(v.voice_data) > 0 ORDER BY v.create_time DESC`, nil, func(row *sqlcipher.Stmt) error {
+		out = append(out, Stored{row.ColumnText(0), ID{row.ColumnInt64(1), row.ColumnInt64(2)}})
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list voice audio: %w", err)
+	}
+	return out, nil
+}
+
 // LoadAudio returns the audio the client has kept for the given messages of
 // username. Messages without audio are absent from the map.
 func LoadAudio(st *store.Store, username string, ids []ID) (map[ID][]byte, error) {

@@ -1,6 +1,7 @@
 package history
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/xiaotianxt/tg/internal/resolve"
 	"github.com/xiaotianxt/tg/internal/store"
 	"github.com/xiaotianxt/tg/internal/tgtime"
+	"github.com/xiaotianxt/tg/internal/transcribe"
 )
 
 // ReadOptions selects one page of a session's messages.
@@ -19,8 +21,12 @@ type ReadOptions struct {
 	Limited bool
 	// Offset skips messages counted from the end Order picks.
 	Offset int
-	// Search is a raw substring of the stored body ("" for none).
+	// Search is a raw substring of the stored body, or of a voice message's
+	// text ("" for none).
 	Search string
+	// Transcripts supplies text for voice messages the client has none for;
+	// only Search uses it.
+	Transcripts *transcribe.Transcripts
 	// Since is inclusive, Until exclusive.
 	Since, Until msgdb.Bound
 	Order        msgdb.Order
@@ -157,6 +163,18 @@ func ReadMessages(st *store.Store, o ReadOptions) (MessagePage, error) {
 		HistoryStart: rows.HistoryStart,
 		HasHistory:   rows.HasHistory,
 	}
+	chat := resolve.Chat{
+		Session:     ref,
+		DisplayName: page.DisplayName,
+		Account:     st.AccountUsername(),
+		Names:       contacts.Names{Book: names.book, Mode: o.Mode, RoomCards: names.cards},
+		Loc:         o.Loc,
+	}
+	if o.Search != "" {
+		if err := addVoiceMatches(st, &rows, chat, so, o); err != nil {
+			return MessagePage{}, err
+		}
+	}
 	picked := rows.Rows[min(o.Offset, len(rows.Rows)):]
 	if o.Limited {
 		picked = picked[:min(o.Limit, len(picked))]
@@ -164,13 +182,6 @@ func ReadMessages(st *store.Store, o ReadOptions) (MessagePage, error) {
 	picked = slices.Clone(picked)
 	if o.Order == msgdb.Newest {
 		slices.Reverse(picked)
-	}
-	chat := resolve.Chat{
-		Session:     ref,
-		DisplayName: page.DisplayName,
-		Account:     st.AccountUsername(),
-		Names:       contacts.Names{Book: names.book, Mode: o.Mode, RoomCards: names.cards},
-		Loc:         o.Loc,
 	}
 	for _, r := range picked {
 		m := chat.Decode(r, o.Bucket)
@@ -180,4 +191,37 @@ func ReadMessages(st *store.Store, o ReadOptions) (MessagePage, error) {
 		})
 	}
 	return page, nil
+}
+
+// addVoiceMatches adds the voice messages whose text contains o.Search: that
+// text is not in the stored body, which so filters on.
+func addVoiceMatches(st *store.Store, rows *msgdb.SessionRows, chat resolve.Chat, so msgdb.SessionOptions, o ReadOptions) error {
+	so.BodyLike, so.Limit, so.HistoryStart = nil, 0, false
+	so.Where = []msgdb.Clause{{SQL: "(local_type & 4294967295) = 34"}}
+	voices, err := msgdb.ReadSession(st, chat.Session.Username, o.Jobs, so)
+	if err != nil {
+		return err
+	}
+	for _, r := range voices.Rows {
+		if msgdb.LikeMatch(r.Body, o.Search) {
+			// Already among rows.
+			continue
+		}
+		m := chat.Decode(r, o.Bucket)
+		text := m.VoiceText
+		if m.Untranscribed {
+			text, _ = o.Transcripts.Text(chat.Session.Username, transcribe.Voice{LocalID: r.LocalID, CreateTime: r.CreateTime})
+		}
+		if msgdb.LikeMatch(text, o.Search) {
+			rows.Rows = append(rows.Rows, r)
+		}
+	}
+	slices.SortStableFunc(rows.Rows, func(a, b msgdb.Row) int {
+		c := cmp.Or(cmp.Compare(a.CreateTime, b.CreateTime), a.Key.Compare(b.Key))
+		if o.Order == msgdb.Newest {
+			return -c
+		}
+		return c
+	})
+	return nil
 }

@@ -201,8 +201,17 @@ the speech-to-text server in `~/.tg/asr.json`, if there is one, and marks the
 result `[机器转写]`. A call waits at most 8 seconds for new transcripts, newest
 messages first; the rest show `[转写中]` and finish in the background, so a chat
 with a large backlog neither blocks nor times out. Transcription happens only
-after the session and lookback policy has passed. Video and files stay metadata
-only.
+after the session and lookback policy has passed.
+
+Searches match what a voice message says. The client's index leaves voice out,
+so `search_messages` also scans the message shards for voice messages. A search
+never waits for transcription: `voice_note` counts the voice messages without
+text, and the server transcribes them behind any read, newest first, from every
+chat the policy shows. That is one pass over all kept audio, which can take
+hours for a long history. Work stops when the server is unusable; the next
+search starts it again.
+
+Video and files stay metadata only.
 
 In remote mode `get_media` requires `remote.allow_media` (default off), obeys
 the session lists, and applies the lookback by whole cache month. The per-call

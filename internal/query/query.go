@@ -19,6 +19,7 @@ import (
 	"github.com/xiaotianxt/tg/internal/contacts"
 	"github.com/xiaotianxt/tg/internal/msgdb"
 	"github.com/xiaotianxt/tg/internal/strsearch"
+	"github.com/xiaotianxt/tg/internal/transcribe"
 )
 
 // Limits on query arguments.
@@ -75,6 +76,12 @@ type Options struct {
 	// raw (decompressed) body like SQL LIKE. Match combines Contains and
 	// RawContains.
 	Contains, Not, RawContains []string
+	// VoiceSays keeps voice messages whose text contains this, matched like
+	// SQL LIKE; "" for no such filter.
+	VoiceSays string
+	// Transcripts supplies text for voice messages the client has none for;
+	// nil leaves them as placeholders.
+	Transcripts *transcribe.Transcripts
 	// Has keeps messages carrying any of these media types.
 	Has []Media
 	// Sender is `me`, an account id, or a shown name; "" for everyone.
@@ -175,7 +182,9 @@ func (o Options) needsBody() bool {
 }
 
 // filtersBody reports whether rows must be decoded while scanning.
-func (o Options) filtersBody() bool { return len(o.Contains) > 0 || len(o.Not) > 0 }
+func (o Options) filtersBody() bool {
+	return len(o.Contains) > 0 || len(o.Not) > 0 || o.VoiceSays != ""
+}
 
 // needsPostFilter reports whether some rows the SQL selects are dropped
 // afterwards, so a pushed-down LIMIT could cut matches.

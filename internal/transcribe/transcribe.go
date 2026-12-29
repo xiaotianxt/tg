@@ -133,6 +133,11 @@ type Service struct {
 	// jobs holds queued and running jobs by cache key.
 	jobs   map[string]*job
 	failed map[string]failure
+
+	// backlog is what the running backfill has left; down is set while its
+	// last attempt found speech-to-text unusable.
+	backlog       []voice.Stored
+	filling, down bool
 }
 
 type job struct {
@@ -205,7 +210,7 @@ func (s *Service) Read(st *store.Store, chat string, voices []Voice, budget time
 // complete transcribes the voices whose result is not Done, waiting at most
 // budget.
 func (s *Service) complete(cfg Config, voices []Voice, keys []string, audio map[Voice][]byte, results []Result, budget time.Duration) {
-	waiting := s.enqueue(cfg, voices, keys, audio, results)
+	waiting := s.enqueue(cfg, voices, keys, audio, results, false)
 	ctx, cancel := context.WithTimeout(s.ctx, budget)
 	defer cancel()
 	for _, j := range waiting {
@@ -224,9 +229,9 @@ func (s *Service) complete(cfg Config, voices []Voice, keys []string, audio map[
 	}
 }
 
-// enqueue puts the untranscribed voices ahead of older requests and returns
-// their jobs by index. Voices that cannot be tried now get their result.
-func (s *Service) enqueue(cfg Config, voices []Voice, keys []string, audio map[Voice][]byte, results []Result) map[int]*job {
+// enqueue puts the untranscribed voices ahead of older requests, or behind
+// them when last, and returns their jobs by index. Voices that cannot be tried now get their result.
+func (s *Service) enqueue(cfg Config, voices []Voice, keys []string, audio map[Voice][]byte, results []Result, last bool) map[int]*job {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	waiting := map[int]*job{}
@@ -240,7 +245,7 @@ func (s *Service) enqueue(cfg Config, voices []Voice, keys []string, audio map[V
 			waiting[i] = j
 			continue
 		}
-		if f, ok := s.failed[key]; ok && s.env.Now().Sub(f.at) < retryAfter {
+		if f, ok := s.recentFailure(key); ok {
 			results[i] = Result{Status: Failed, Reason: f.reason}
 			continue
 		}
@@ -254,12 +259,22 @@ func (s *Service) enqueue(cfg Config, voices []Voice, keys []string, audio map[V
 		waiting[i] = j
 		added = append(added, j)
 	}
-	s.queue = append(added, s.queue...)
+	if last {
+		s.queue = append(s.queue, added...)
+	} else {
+		s.queue = append(added, s.queue...)
+	}
 	if !s.running && len(s.queue) > 0 && s.ctx.Err() == nil {
 		s.running = true
 		s.worker.Go(s.run)
 	}
 	return waiting
+}
+
+// recentFailure is why a message is left alone for now. The caller holds mu.
+func (s *Service) recentFailure(key string) (failure, bool) {
+	f, ok := s.failed[key]
+	return f, ok && s.env.Now().Sub(f.at) < retryAfter
 }
 
 // run transcribes until the queue is empty.

@@ -296,7 +296,7 @@ func messagesCmd(e env.Env) *cobra.Command {
 		page, err := history.ReadMessages(st, history.ReadOptions{
 			Session: args[0], Limit: n, Limited: limited, Offset: int(offset), Search: search,
 			Since: sinceTS, Order: order, Sender: sender, Bucket: b, Mode: nameMode(anonymous),
-			Jobs: int(src.jobs), Loc: e.Loc,
+			Jobs: int(src.jobs), Loc: e.Loc, Transcripts: transcribe.Stored(e, st),
 		})
 		if err != nil {
 			return err
@@ -313,6 +313,8 @@ func messagesCmd(e env.Env) *cobra.Command {
 		}
 		if note := voices.Fill(st, page.Username, untranscribed, transcribe.Budget); note != "" {
 			fmt.Fprintln(os.Stderr, note)
+		} else if search != "" {
+			noteMissingVoices(e, st)
 		}
 		return render.Messages(os.Stdout, page, render.MessagesView{
 			SessionQuery: args[0], Search: search, Sender: sender, Order: order, Offset: int(offset),
@@ -320,6 +322,13 @@ func messagesCmd(e env.Env) *cobra.Command {
 		})
 	})
 	return cmd
+}
+
+// noteMissingVoices says on stderr which voice messages a search missed.
+func noteMissingVoices(e env.Env, st *store.Store) {
+	if note := transcribe.MissingNote(e, st); note != "" {
+		fmt.Fprintln(os.Stderr, note)
+	}
 }
 
 func searchCmd(e env.Env) *cobra.Command {
@@ -353,10 +362,12 @@ func searchCmd(e env.Env) *cobra.Command {
 		}
 		res, err := history.Search(st, history.SearchOptions{
 			Query: args[0], Limit: int(limit), Limited: true, Since: sinceTS, Mode: nameMode(anonymous), Jobs: int(src.jobs),
+			Transcripts: transcribe.Stored(e, st), Loc: e.Loc,
 		})
 		if err != nil {
 			return err
 		}
+		noteMissingVoices(e, st)
 		return render.Search(os.Stdout, args[0], res, e.Loc)
 	})
 	return cmd

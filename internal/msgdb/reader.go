@@ -364,6 +364,9 @@ func likeMatch(body string, terms []string, matchAny bool) bool {
 	return !matchAny
 }
 
+// LikeMatch reports whether text contains term as BodyLike matches it.
+func LikeMatch(text, term string) bool { return likeMatch(text, []string{term}, false) }
+
 // asciiLower lowers ASCII letters only, as SQLite's LIKE folds case; other
 // bytes, including UTF-8 sequences, are kept.
 func asciiLower(s string) string {

@@ -246,7 +246,7 @@ func (t *tools) readMessages(a args) (rpc.Result, error) {
 	return t.withStore(func(st *store.Store) (rpc.Result, error) {
 		pg, err := history.ReadMessages(st, history.ReadOptions{
 			Session: session, Offset: offset, Search: contains,
-			Since: t.policy.clampSince(since), Until: until, Order: order, Sender: sender,
+			Since: t.policy.clampSince(since), Until: until, Order: order, Sender: sender, Transcripts: transcribe.Stored(t.Env, st),
 			Bucket: tgtime.PerMessage, Mode: t.policy.nameMode(), Jobs: t.Jobs, Loc: t.Env.Loc,
 		})
 		if err != nil {
@@ -264,6 +264,9 @@ func (t *tools) readMessages(a args) (rpc.Result, error) {
 			}
 		}
 		voiceNote := t.Voices.Fill(st, pg.Username, untranscribed, transcribe.Budget)
+		if contains != "" && voiceNote == "" {
+			voiceNote = t.unsearchedVoices(st, pg.Username)
+		}
 		messages := make([]transcriptMessage, len(pg.Messages))
 		for i, m := range pg.Messages {
 			date, minute := tgtime.FormatLocalDateAndMinute(m.CreateTime, t.Env.Loc)
@@ -292,6 +295,14 @@ func (t *tools) readMessages(a args) (rpc.Result, error) {
 	})
 }
 
+// unsearchedVoices is the note on voice messages a search could not cover,
+// in chat or, for "", in every visible chat. They are transcribed in the
+// background, so a later search finds them.
+func (t *tools) unsearchedVoices(st *store.Store, chat string) string {
+	open := func() (*store.Store, error) { return store.Discover(t.DBDir, t.Keys) }
+	return t.Voices.Backfill(st, open, t.policy.visible, chat)
+}
+
 type searchHit struct {
 	Session chatRef   `json:"session"`
 	Text    string    `json:"text"`
@@ -302,6 +313,7 @@ type searchHit struct {
 type searchResult struct {
 	Hits []searchHit `json:"hits"`
 	page
+	VoiceNote string `json:"voice_note,omitempty"`
 }
 
 func (t *tools) searchMessages(a args) (rpc.Result, error) {
@@ -326,6 +338,7 @@ func (t *tools) searchMessages(a args) (rpc.Result, error) {
 	return t.withStore(func(st *store.Store) (rpc.Result, error) {
 		res, err := history.Search(st, history.SearchOptions{
 			Query: q, Since: t.policy.clampSince(since), Mode: t.policy.nameMode(), Jobs: t.Jobs,
+			Transcripts: transcribe.Stored(t.Env, st), Loc: t.Env.Loc,
 		})
 		if err != nil {
 			return rpc.Result{}, err
@@ -341,8 +354,9 @@ func (t *tools) searchMessages(a args) (rpc.Result, error) {
 				Time: t.timeValue(h.CreateTime), Type: messageKind(h.LocalType),
 			}
 		}
-		items, cut := fit(t.policy.maxBytes(), items, func(s []searchHit) any { return searchResult{Hits: s} })
-		return jsonResult(searchResult{Hits: items, page: continueAt(cut, offset, len(items))}, len(items))
+		note := t.unsearchedVoices(st, "")
+		items, cut := fit(t.policy.maxBytes(), items, func(s []searchHit) any { return searchResult{Hits: s, VoiceNote: note} })
+		return jsonResult(searchResult{Hits: items, page: continueAt(cut, offset, len(items)), VoiceNote: note}, len(items))
 	})
 }
 
@@ -358,6 +372,7 @@ type queryMessage struct {
 type queryResult struct {
 	Messages []queryMessage `json:"messages"`
 	page
+	VoiceNote string `json:"voice_note,omitempty"`
 }
 
 func (t *tools) queryMessages(a args) (rpc.Result, error) {
@@ -423,6 +438,7 @@ func (t *tools) queryMessages(a args) (rpc.Result, error) {
 		return rpc.Result{}, err
 	}
 	return t.withStore(func(st *store.Store) (rpc.Result, error) {
+		o.Transcripts = transcribe.Stored(t.Env, st)
 		rows, err := query.Run(st, o)
 		if err != nil {
 			return rpc.Result{}, err
@@ -435,8 +451,12 @@ func (t *tools) queryMessages(a args) (rpc.Result, error) {
 				Text: t.policy.text(r.Body), Time: t.timeValue(r.CreateTime), Type: messageKind(r.LocalType),
 			}
 		}
-		items, cut := fit(t.policy.maxBytes(), items, func(s []queryMessage) any { return queryResult{Messages: s} })
-		return jsonResult(queryResult{Messages: items, page: continueAt(cut, offset, len(items))}, len(items))
+		note := ""
+		if len(o.Contains) > 0 || len(o.Not) > 0 {
+			note = t.unsearchedVoices(st, "")
+		}
+		items, cut := fit(t.policy.maxBytes(), items, func(s []queryMessage) any { return queryResult{Messages: s, VoiceNote: note} })
+		return jsonResult(queryResult{Messages: items, page: continueAt(cut, offset, len(items)), VoiceNote: note}, len(items))
 	})
 }
 
